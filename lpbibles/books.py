@@ -41,9 +41,3 @@ def book_number(code: str) -> int:
     return CODE_TO_NUM.get(code, 0)
 
 
-def code_of(number: int) -> str:
-    return BOOKS[number - 1][0]
-
-
-def english_name(number: int) -> str:
-    return BOOKS[number - 1][1]

@@ -226,13 +226,33 @@ def test_asking_windows_if_propresenter_is_open_never_crashes(monkeypatch):
     def boom(*a, **k):
         raise UnicodeDecodeError("cp1252", b"\x81", 0, 1, "x")
     monkeypatch.setattr(subprocess, "run", boom)
-    assert wh.is_propresenter_running() is False
+    assert wh.is_propresenter_running() is None              # cannot tell: not "it is closed"
     class R:
+        returncode = 0
         stdout = b'"Idle","0"\r\n"ProPresenter.exe","123"\r\n'
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: R())
-    assert wh.is_propresenter_running() is True
+    seen = {}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: seen.update(k) or R())
+    assert wh.is_propresenter_running() is True and seen["stdin"] == subprocess.DEVNULL
     R.stdout = b'"BibleImporter.exe","9"\r\n'
     assert wh.is_propresenter_running() is False
+    R.returncode = 1                                          # tasklist refused
+    assert wh.is_propresenter_running() is None
+
+
+def test_when_windows_cannot_tell_nothing_is_changed_until_the_person_says_it_is_closed(tmp_path):
+    folder = propresenter(tmp_path)
+    before = (folder / "BibleData.proPref").read_bytes()
+    p = wh.prepare([bible()], ["RVA"], tmp_path / "Ready", folder)
+    with pytest.raises(wh.CannotTell):
+        wh.install(p, running=lambda: None)
+    assert (folder / "BibleData.proPref").read_bytes() == before and [x.name for x in folder.iterdir()] == ["BibleData.proPref"]
+    done = wh.install(p, running=lambda: None, assume_closed=True)
+    with pytest.raises(wh.CannotTell):
+        wh.undo(done, running=lambda: None)
+    with pytest.raises(BibleError):
+        wh.undo(done, running=lambda: True, assume_closed=True)     # open is open, whatever the person said
+    wh.undo(done, running=lambda: None, assume_closed=True)
+    assert (folder / "BibleData.proPref").read_bytes() == before
 
 
 def test_a_locked_temp_file_does_not_fail_a_good_copy(tmp_path, monkeypatch):

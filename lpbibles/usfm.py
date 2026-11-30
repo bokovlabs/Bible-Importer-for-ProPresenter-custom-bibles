@@ -56,7 +56,6 @@ def parse_book(text: str, out: ParsedBible, default_book: int = 0) -> None:
             out.add(book, chapter, verse, " ".join(buf))
         buf.clear()
 
-    pos = 0
     matches = list(_MARKER.finditer(text))
     for i, m in enumerate(matches):
         marker = m.group(1).lower()

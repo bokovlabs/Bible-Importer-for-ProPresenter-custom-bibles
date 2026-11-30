@@ -23,7 +23,6 @@ from lpbibles.model import Entry, ParsedBible
 from lpbibles.ui import theme
 from lpbibles.ui.dialogs import ExplainDialog
 from lpbibles.ui.helper_dialog import HelperDialog
-from lpbibles import windows_helper
 from lpbibles.ui.main_window import MainWindow
 
 ENGLISH = [("American Standard Version", "ASV", 3), ("Berean Standard Bible", "BSB", 4), ("Bible in Basic English", "BBE", 3),

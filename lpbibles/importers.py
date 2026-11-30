@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 from lxml import etree
 
 from . import getbible, usfm
-from .books import BOOKS, book_number
+from .books import book_number
 from .model import BibleError, ParsedBible, xml_safe
 
 OSIS_IDS = ["Gen", "Exod", "Lev", "Num", "Deut", "Josh", "Judg", "Ruth", "1Sam", "2Sam", "1Kgs", "2Kgs", "1Chr", "2Chr",
@@ -29,7 +29,6 @@ SKIP = {"note", "f", "x", "fig", "ref", "remark", "rt", "title", "head", "h", "t
 
 MAX_FILE = 200 * 1024 * 1024        # no real Bible is this big: a bigger file is refused (a zip can hold far more than it weighs)
 
-EXTENSIONS = (".json", ".xml", ".zefania", ".osis", ".usx", ".usfm", ".sfm", ".usf", ".usfx", ".rvbible", ".zip")
 
 
 def _parser():

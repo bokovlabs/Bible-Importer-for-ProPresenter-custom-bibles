@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import windows_helper as wh
@@ -42,7 +42,7 @@ class HelperDialog(QDialog):
     """bibles: the Bibles to put in ProPresenter. ready_dir: where the ready folders are made (must not exist yet)."""
 
     def __init__(self, parent, bibles: list[ParsedBible], ready_dir: Path, bibles_folder: Optional[Path],
-                 running: Callable[[], bool] = wh.is_propresenter_running):
+                 running: Callable[[], Optional[bool]] = wh.is_propresenter_running):
         super().__init__(parent)
         self.setWindowTitle("Get ready for ProPresenter (Windows)")
         self.setModal(True)
@@ -407,11 +407,32 @@ class HelperDialog(QDialog):
         if not self._confirm_install():
             return
         try:
-            self.installed = wh.install(self.prepared, running=self.running)
+            try:
+                self.installed = wh.install(self.prepared, running=self.running)
+            except wh.CannotTell:
+                if not self._confirm_closed():
+                    return
+                self.installed = wh.install(self.prepared, running=self.running, assume_closed=True)
         except BibleError as e:
             self._say(self.auto_msg, str(e))
             return
+        except Exception:                       # never a button that silently does nothing
+            self._say(self.auto_msg, "Something went wrong, so nothing was changed. Use the steps above instead.")
+            return
         self._installed_page()
+
+    def _confirm_closed(self) -> bool:
+        """Windows could not tell us whether ProPresenter is open: the person has to say."""
+        box = QMessageBox(QMessageBox.Question, "Is ProPresenter closed?",
+                          "Bible Importer could not check whether ProPresenter is open.\n\n"
+                          "ProPresenter must be closed, or it can undo this change when it closes.\n\nIs ProPresenter closed?",
+                          QMessageBox.NoButton, self)
+        yes = box.addButton("Yes, it is closed", QMessageBox.AcceptRole)
+        no = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(no)
+        self._widen(box)
+        box.exec()
+        return box.clickedButton() is yes
 
     def _installed_page(self) -> None:
         inst = self.installed
@@ -454,9 +475,17 @@ class HelperDialog(QDialog):
         if self.installed is None or not self._confirm_undo():
             return
         try:
-            wh.undo(self.installed, running=self.running)
+            try:
+                wh.undo(self.installed, running=self.running)
+            except wh.CannotTell:
+                if not self._confirm_closed():
+                    return
+                wh.undo(self.installed, running=self.running, assume_closed=True)
         except BibleError as e:
             self._say(self.undo_msg, str(e))
+            return
+        except Exception:
+            self._say(self.undo_msg, "Something went wrong. Nothing more was changed.")
             return
         self.installed = None
         self.done_box.hide()

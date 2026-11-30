@@ -53,7 +53,17 @@ def main() -> int:
     app.setApplicationName("Bible Importer")
     app.setWindowIcon(QIcon(paths.resource_path(os.path.join("icon", "icon.png"))))
     app.setStyleSheet(theme.stylesheet())
-    window = MainWindow(Library(paths.data_dir()), Backend(paths.cache_dir()), list_path=paths.data_dir() / "list.json")
+    try:
+        window = MainWindow(Library(paths.data_dir()), Backend(paths.cache_dir()), list_path=paths.data_dir() / "list.json")
+    except Exception as e:
+        # the app has no console window: without this it would just not open, with no word why
+        if self_test:
+            print("self-test FAILED:", type(e).__name__, e)
+            return 1
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.critical(None, "Bible Importer", "Bible Importer could not start.\n\nIt could not use its own folder for saved "
+                             f"Bibles. Check that your user folder can be written to.\n\n({type(e).__name__}: {e})")
+        return 1
     window.show()
     if self_test:
         QTimer.singleShot(2500, app.quit)

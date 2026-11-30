@@ -707,3 +707,64 @@ def test_saving_files_on_mac_never_asks_about_propresenter(app, tmp_path, monkey
     w._save_files_clicked()
     assert finished(app, w) and shown == [] and (tmp_path / "out" / "KJV.rvbible").exists()
     w.close()
+
+
+# ---- from the third code review -------------------------------------------------------------------------
+
+def test_a_bible_from_a_file_whose_saved_copy_is_gone_gives_a_plain_message(app, win):
+    from lpbibles.ui.widgets import ListItem
+    win.items.append(ListItem(key="file:gone", entry=None, short="GONE", name="Gone Bible", status="saved", code="gone"))
+    win._refresh_panel()
+    win._go_clicked()
+    assert finished(app, win)
+    it = win._item("file:gone")
+    assert it.status == "failed" and "Choose the file again" in it.note and "AttributeError" not in it.note
+
+
+def test_a_bible_from_a_file_keeps_its_look_when_the_format_changes(app, win, tmp_path):
+    saved = win.library.save(bible("Church Bible", "CB"), "file", "")
+    from lpbibles.ui.widgets import ListItem
+    win.items.append(ListItem(key=f"file:{saved.code}", entry=None, short="CB", name="Church Bible", status="saved",
+                              note="from a file", code=saved.code))
+    win._refresh_panel()
+    win._go_clicked()
+    assert finished(app, win) and win.items[0].status == "done"
+    win.seg.buttons["lp"].click()
+    assert (win.items[0].status, win.items[0].note) == ("saved", "from a file")
+
+
+def test_keep_is_the_default_answer_when_deleting(app, win, monkeypatch):
+    add(win, "getbible:kjv")
+    win._go_clicked()
+    assert finished(app, win)
+    seen = []
+    def fake_exec(self):
+        seen.append(self.defaultButton().text())
+        self._clicked = self.defaultButton()                        # the person just presses Enter
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: self._clicked)
+    win.delete_saved("getbible:kjv")
+    win.delete_all_saved()
+    assert seen == ["Keep it", "Keep them"] and win.library.is_installed("getbible:kjv")
+
+
+def test_a_saved_bible_that_cannot_be_deleted_is_a_message_and_stays(app, win, monkeypatch):
+    add(win, "getbible:kjv")
+    add(win, "getbible:web")
+    win._go_clicked()
+    assert finished(app, win)
+    monkeypatch.setattr(win, "_confirm_delete", lambda *a: True)
+    monkeypatch.setattr(win, "_confirm_delete_all", lambda *a: True)
+    real = win.library.remove
+    def locked(code):
+        if code == "kjv":
+            raise PermissionError(13, "in use")
+        real(code)
+    monkeypatch.setattr(win.library, "remove", locked)
+    win.delete_saved("getbible:kjv")
+    assert "could not be deleted" in win.message.text() and win._item("getbible:kjv").code == "kjv"
+    win.delete_all_saved()
+    assert "1 saved Bible could not be deleted" in win.message.text()
+    assert win._item("getbible:kjv").code == "kjv" and win._item("getbible:web").code == ""
+    assert [i.code for i in win.library.all()] == ["kjv"]

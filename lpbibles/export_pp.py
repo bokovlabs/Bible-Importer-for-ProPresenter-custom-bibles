@@ -13,16 +13,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
 from lxml import etree
-from lxml.etree import Element, SubElement, tostring
+from lxml.etree import Element, SubElement
 
 from .books import BOOKS
 from .model import BibleError, ParsedBible, xml_safe
@@ -255,14 +253,6 @@ def windows_free_bibles(bibles_folder: Optional[Path] = None, available: Optiona
     source = available or Path(resource_path("available_bibles.json"))
     free = json.loads(Path(source).read_text(encoding="utf-8"))
     return [f for f in free if f["internalAbbreviation"] not in used]
-
-
-def is_windows() -> bool:
-    return sys.platform == "win32"
-
-
-def is_mac() -> bool:
-    return sys.platform == "darwin"
 
 
 def free_bible_code_list() -> str:

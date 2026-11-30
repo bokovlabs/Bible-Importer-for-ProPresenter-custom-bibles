@@ -53,19 +53,35 @@ def find_bibles_folder(programdata: Optional[str] = None) -> Optional[Path]:
     return folder if (folder / PREF_NAME).is_file() else None
 
 
-def is_propresenter_running() -> bool:
-    """True when ProPresenter is open (Windows). Anywhere else: False.
+class CannotTell(BibleError):
+    """Windows could not say whether ProPresenter is open: the person is asked."""
 
-    Looks for any program with "propresenter" in its name, so a different version name is still found. When Windows
-    cannot be asked, the answer is False: the confirmation box tells the person to close ProPresenter first."""
+
+def is_propresenter_running() -> Optional[bool]:
+    """True when ProPresenter is open (Windows), False when it is not, None when Windows could not be asked.
+    Anywhere but Windows: False.
+
+    Looks for any program with "propresenter" in its name, so a different version name is still found."""
     if sys.platform != "win32":
         return False
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        out = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], capture_output=True, timeout=15, creationflags=flags).stdout
-        return b"propresenter" in out.lower()
+        # stdin is given too: an app without a console window has no usable one to pass on
+        r = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                           creationflags=flags)
+        if r.returncode != 0 or not r.stdout.strip():
+            return None
+        return b"propresenter" in r.stdout.lower()
     except Exception:                       # no tasklist, blocked, timed out…: cannot tell
-        return False
+        return None
+
+
+def _must_be_closed(running: Callable[[], Optional[bool]], assume_closed: bool) -> None:
+    state = running()
+    if state:
+        raise BibleError("ProPresenter is open. Close it first, then try again.")
+    if state is None and not assume_closed:
+        raise CannotTell("Bible Importer could not check whether ProPresenter is open.")
 
 
 def free_bibles(bibles_folder: Optional[Path]) -> list[dict]:
@@ -191,12 +207,12 @@ def _plain(e: OSError) -> BibleError:
     return BibleError(f"Could not put the Bibles in ProPresenter's folder: {e}")
 
 
-def install(p: Prepared, running: Callable[[], bool] = is_propresenter_running) -> Installed:
+def install(p: Prepared, running: Callable[[], Optional[bool]] = is_propresenter_running,
+            assume_closed: bool = False) -> Installed:
     """Puts the prepared Bibles into ProPresenter. Raises BibleError (plain words) and leaves ProPresenter as it was."""
     if p.bibles_folder is None or p.new_pref is None:
         raise BibleError("ProPresenter was not found on this PC, so there is nothing to put the Bibles into.")
-    if running():
-        raise BibleError("ProPresenter is open. Close it first, then try again.")
+    _must_be_closed(running, assume_closed)
     folder = p.bibles_folder
     pref = folder / PREF_NAME
     try:
@@ -224,11 +240,11 @@ def install(p: Prepared, running: Callable[[], bool] = is_propresenter_running) 
     except OSError as e:
         for d in copied:
             shutil.rmtree(d, ignore_errors=True)
-        if backup is not None and pref.read_bytes() == current:
-            try:
-                backup.unlink()
-            except OSError:
-                pass
+        try:
+            if backup is not None and pref.read_bytes() == current:
+                backup.unlink()               # the list is as it was: the spare copy is not needed
+        except OSError:
+            pass
         raise _plain(e)
     except Exception:
         for d in copied:
@@ -243,10 +259,10 @@ def install(p: Prepared, running: Callable[[], bool] = is_propresenter_running) 
                      pref_hash=_sha(p.new_pref.read_bytes()))
 
 
-def undo(done: Installed, running: Callable[[], bool] = is_propresenter_running) -> None:
+def undo(done: Installed, running: Callable[[], Optional[bool]] = is_propresenter_running,
+         assume_closed: bool = False) -> None:
     """Takes our Bibles out of ProPresenter again. Other Bibles added since stay (only our entries are removed)."""
-    if running():
-        raise BibleError("ProPresenter is open. Close it first, then try again.")
+    _must_be_closed(running, assume_closed)
     pref = done.bibles_folder / PREF_NAME
     try:
         text = pref.read_bytes().decode("utf-8")

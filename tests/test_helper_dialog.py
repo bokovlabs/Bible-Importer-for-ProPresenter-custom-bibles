@@ -165,3 +165,17 @@ def test_a_double_click_on_make_them_ready_does_not_close_the_window(app, tmp_pa
     d._ready_shown -= 5                            # a person who has read the steps
     done.click()
     assert d.result() == 1
+
+
+def test_when_windows_cannot_tell_the_person_is_asked(app, tmp_path, monkeypatch):
+    folder = pp_folder(tmp_path)
+    d = make(tmp_path, folder, running=lambda: None)
+    d.make_ready()
+    d._confirm_install = lambda: True
+    asked = []
+    d._confirm_closed = lambda: asked.append(1) or False            # "Cancel": nothing happens
+    d.do_it()
+    assert asked == [1] and d.installed is None and (folder / "BibleData.proPref").read_text(encoding="utf-8") == LIST
+    d._confirm_closed = lambda: True                                # "Yes, it is closed"
+    d.do_it()
+    assert d.installed is not None and "King James Version" in (folder / "BibleData.proPref").read_text(encoding="utf-8")

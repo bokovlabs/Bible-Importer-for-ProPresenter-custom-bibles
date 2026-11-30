@@ -8,7 +8,7 @@ import threading
 from typing import Optional
 
 from . import netutil, usfm
-from .model import BibleError, Entry, ParsedBible
+from .model import Entry, ParsedBible
 
 LIST_URL = "https://ebible.org/Scriptures/translations.csv"
 ZIP_URL = "https://ebible.org/Scriptures/{id}_usfm.zip"

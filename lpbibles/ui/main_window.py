@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import re
 import sys
 import tempfile
 import time
@@ -558,7 +557,7 @@ class MainWindow(QMainWindow):
         text = delete_message(item.name, from_file)
         box = QMessageBox(QMessageBox.Question, "Delete saved copy", text, QMessageBox.NoButton, self)
         yes = box.addButton("Delete", QMessageBox.DestructiveRole)
-        box.addButton("Keep it", QMessageBox.RejectRole)
+        box.setDefaultButton(box.addButton("Keep it", QMessageBox.RejectRole))
         box.exec()
         return box.clickedButton() is yes
 
@@ -572,7 +571,11 @@ class MainWindow(QMainWindow):
         from_file = item.entry is None
         if not self._confirm_delete(item, from_file):
             return
-        self.library.remove(item.code)
+        try:
+            self.library.remove(item.code)
+        except OSError:
+            self.set_message(f"{item.short} could not be deleted (the file is in use). Try again in a moment.", "error")
+            return
         if from_file:
             self.items.remove(item)           # nothing left to download: it leaves the list
         else:
@@ -592,7 +595,7 @@ class MainWindow(QMainWindow):
                 "from a file can only come back by choosing the file again.")
         box = QMessageBox(QMessageBox.Question, "Delete all saved Bibles", text, QMessageBox.NoButton, self)
         yes = box.addButton("Delete all", QMessageBox.DestructiveRole)
-        box.addButton("Keep them", QMessageBox.RejectRole)
+        box.setDefaultButton(box.addButton("Keep them", QMessageBox.RejectRole))
         box.exec()
         return box.clickedButton() is yes
 
@@ -603,9 +606,15 @@ class MainWindow(QMainWindow):
         n = len(self.library.all())
         if not n or not self._confirm_delete_all(n, human_size(self.library.disk_size())):
             return
+        stuck = 0
         for saved in self.library.all():
-            self.library.remove(saved.code)
+            try:
+                self.library.remove(saved.code)
+            except OSError:
+                stuck += 1                        # in use for a moment (a virus scanner): it stays, the others go
         for item in list(self.items):
+            if item.code and self.library.get(item.code) is not None:
+                continue                          # could not be deleted: it is still saved
             if item.entry is None:
                 self.items.remove(item)           # from a file: nothing left to download
             else:
@@ -614,7 +623,10 @@ class MainWindow(QMainWindow):
                 item.note = ""
                 item.fraction = None
         self.last_done = None
-        self.set_message(f"{plural(n, 'saved Bible', 'saved Bibles')} deleted from this computer", "dim")
+        if stuck:
+            self.set_message(f"{plural(stuck, 'saved Bible', 'saved Bibles')} could not be deleted (in use). Try again in a moment.", "error")
+        else:
+            self.set_message(f"{plural(n, 'saved Bible', 'saved Bibles')} deleted from this computer", "dim")
         self._refresh_panel()
         self._finish_rows()
 
@@ -623,6 +635,13 @@ class MainWindow(QMainWindow):
         if item:
             item.numbering = value
             self._save_list()
+
+    def _rest(self, item: ListItem) -> None:
+        """Puts a Bible back to how it looks when nothing is happening: saved on this computer, or waiting."""
+        saved = bool(item.code and self.library.get(item.code)) or self.library.is_installed(item.key)
+        item.status = "saved" if saved else "waiting"
+        item.note = ("from a file" if item.entry is None else "saved on this computer") if saved else ""
+        item.fraction = None
 
     def _reset_done(self, keep_finished: bool = False) -> None:
         """Something changed: the old 'done' marks and the done box no longer describe the list.
@@ -633,8 +652,7 @@ class MainWindow(QMainWindow):
             return
         for i in self.items:
             if i.status == "failed" or (i.status == "done" and not keep_finished):
-                i.status = "saved" if self.library.is_installed(i.key) else "waiting"
-                i.note = "saved on this computer" if i.status == "saved" else ""
+                self._rest(i)
         self.last_done = None
 
     def _refresh_panel(self) -> None:
@@ -872,6 +890,8 @@ class MainWindow(QMainWindow):
                 if code and self.library.get(code):
                     pb = self.library.load(code)
                     self._emit(key, "busy", "Packaging…", None, code)
+                elif entry is None:
+                    raise BibleError("The saved copy of this Bible is gone. Choose the file again (From a file).")
                 else:
                     self._emit(key, "busy", "Downloading…", 0.0, "")
 
@@ -971,9 +991,7 @@ class MainWindow(QMainWindow):
             self.exporting = False
             for i in self.items:
                 if i.status == "busy":
-                    i.status = "saved" if self.library.is_installed(i.key) else "waiting"
-                    i.note = ""
-                    i.fraction = None
+                    self._rest(i)
             self.set_message(message, "error")
             self._refresh_panel()
 
@@ -983,9 +1001,7 @@ class MainWindow(QMainWindow):
             self.exporting = False
             for i in self.items:
                 if i.status == "busy":
-                    i.status = "saved" if self.library.is_installed(i.key) else "waiting"
-                    i.note = "saved on this computer" if i.status == "saved" else ""
-                    i.fraction = None
+                    self._rest(i)
             self.count_label.setText(plural(len(self.items)) if self.items else "")
             self._finish_rows()
             self._refresh_panel()
@@ -1105,6 +1121,8 @@ class MainWindow(QMainWindow):
 
     def import_files(self, paths: list[Path]) -> None:
         paths = [Path(p) for p in paths]
+        if not paths:
+            return
         key = f"import:{paths[0].name}"
         if key in self.runner.events:
             return
