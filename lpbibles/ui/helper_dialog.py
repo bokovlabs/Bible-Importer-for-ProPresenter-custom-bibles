@@ -231,7 +231,8 @@ class HelperDialog(QDialog):
         wl = QVBoxLayout(warn)
         wl.setContentsMargins(12, 9, 12, 9)
         wl.addWidget(_label("In ProPresenter your Bible shows under its own name. The free Bible's name is only used to make ProPresenter "
-                            "accept it. Nothing in ProPresenter is changed in this step: the app only makes files in your Documents folder."))
+                            f"accept it. Nothing in ProPresenter is changed in this step: the app only makes files in "
+                            f"a new folder, {self.ready_dir}."))
         self.body.addWidget(warn)
         self.body.addStretch(1)
         self.make_btn = self._button("Make them ready", self.make_ready, "go")
@@ -351,6 +352,7 @@ class HelperDialog(QDialog):
         self._clear(self.body)
         self.body.addWidget(self._status_line())
         n = len(p.folders)
+        old_name = wh.next_backup_name(p.bibles_folder)     # .old, or .old-2… when an earlier copy is there already
         ready_name = html.escape(str(p.ready_dir))
         ok = QFrame()
         ok.setObjectName("done")
@@ -386,14 +388,14 @@ class HelperDialog(QDialog):
             sl.addWidget(_label("NOW DO THIS, IN THIS ORDER", "lab"))
             sl.addWidget(self._numbered(1, "<b style='color:#fff'>Close ProPresenter.</b>"))
             sl.addWidget(self._numbered(2, f"Click <b style='color:#fff'>Open both folders</b>. In the ProPresenter Bibles folder, "
-                                           f"<b style='color:#fff'>rename</b> {_code('BibleData.proPref')} to {_code('BibleData.proPref.old')} "
+                                           f"<b style='color:#fff'>rename</b> {_code('BibleData.proPref')} to {_code(old_name)} "
                                            "(this keeps your old list safe)."))
             sl.addWidget(self._numbered(3, "From the <b style='color:#fff'>Ready for ProPresenter</b> folder, <b style='color:#fff'>drag everything</b> "
                                            f"(the Bible folder{'s' if n != 1 else ''} and {_code('BibleData.proPref')}) into the ProPresenter Bibles folder."))
             names = " and ".join(html.escape(x) for x in p.names)
             sl.addWidget(self._numbered(4, f"<b style='color:#fff'>Open ProPresenter.</b> {names} {'is' if n == 1 else 'are'} in the Bible list."))
             sl.addWidget(_label(f"<b style='color:{theme.TEXT2}'>To undo:</b> delete the added folder{'s' if n != 1 else ''} and rename "
-                                f"{_code('BibleData.proPref.old')} back to {_code('BibleData.proPref')}. Do these steps now: if you add a Bible in "
+                                f"{_code(old_name)} back to {_code('BibleData.proPref')}. Do these steps now: if you add a Bible in "
                                 "ProPresenter first, this list is out of date (close this window and click Get ready for ProPresenter again).", "hint", rich=True))
         else:
             sl.addWidget(self._numbered(1, f"On the PC with ProPresenter: <b style='color:#fff'>close ProPresenter</b>, then open {_code(PP_PATH)}."))
@@ -412,7 +414,7 @@ class HelperDialog(QDialog):
             al.setContentsMargins(14, 10, 14, 10)
             al.setSpacing(6)
             al.addWidget(_label("Or let Bible Importer do steps 2 and 3 for me", "autotitle"))
-            al.addWidget(_label("It checks that ProPresenter is closed, keeps your old list as BibleData.proPref.old, copies the Bible "
+            al.addWidget(_label(f"It checks that ProPresenter is closed, keeps your old list as {old_name}, copies the Bible "
                                 "folders in and puts the new list in place. You can undo it, also later: open this window again. "
                                 "It only happens if you click the button and say yes.", "hint"))
             row = QHBoxLayout()
@@ -463,7 +465,7 @@ class HelperDialog(QDialog):
         box = QMessageBox(QMessageBox.Question, "Put the Bibles in ProPresenter?",
                           "Close ProPresenter first. Then Bible Importer will:\n\n"
                           "• check that ProPresenter is closed\n"
-                          "• keep your old list as BibleData.proPref.old\n"
+                          f"• keep your old list as {wh.next_backup_name(self.bibles_folder)}\n"
                           "• copy the Bible folders into ProPresenter's Bibles folder\n"
                           "• put the new list in place\n\n"
                           "If anything goes wrong it puts everything back as it was. You can undo this afterwards.",

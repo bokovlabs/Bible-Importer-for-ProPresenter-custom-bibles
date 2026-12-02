@@ -10,7 +10,7 @@ from uuid import uuid4
 import platform
 import datetime
 import shutil
-from requests import get
+from requests import get as _requests_get
 import time
 import html
 import json
@@ -42,6 +42,11 @@ headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36"
 }
 
+def get(url, **kwargs):
+    """requests.get with a time limit, so a server that does not answer cannot hang the tool for ever."""
+    kwargs.setdefault("timeout", (10, 60))
+    return _requests_get(url, **kwargs)
+
 download_folder = "download"
 output_folder = "output"
 
@@ -51,7 +56,8 @@ def resource_path(relative_path):
         # PyInstaller creates a temp folder and stores path in _MEIPASS
         base_path = sys._MEIPASS
     except Exception:
-        base_path = os.path.abspath("Resources")
+        # next to this file (not the folder the tool was started from)
+        base_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Resources")
 
     return os.path.join(base_path, relative_path)
 
@@ -162,7 +168,7 @@ def download_bible_chapters(location, selected_bible_id, selected_bible_abbr, bi
                 next = nextObj["usfm"][0] if nextObj is not None else None
 
                 #time.sleep(.5)
-            except:
+            except Exception:       # (not Ctrl+C: that must stop the tool at once)
                 retries -= 1
                 if retries > 0:
                     time.sleep(5)
@@ -228,6 +234,7 @@ def move_rvbible_propresenter_folder(rvbible_loc):
         else:
             # Default to new per-user path if neither exists
             propresenter_bible_location = new_path
+            os.makedirs(propresenter_bible_location, exist_ok=True)
     else:
         raise Exception("Unable to determine operating system, please copy the bible manually")
 

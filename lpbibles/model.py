@@ -9,6 +9,7 @@ from .books import BOOKS
 
 MAX_CHAPTER = 200
 MAX_VERSE = 200
+MAX_NAME_BYTES = 180    # a file name may be 255 bytes; the rest is for " (2)", the ending and temporary names
 MIN_BOOKS = 20  # a Bible with fewer books is refused (at least the New Testament or 20 books)
 
 
@@ -47,6 +48,8 @@ def xml_safe(text: str) -> str:
 def safe_file_stem(text: str, limit: int = 80) -> str:
     """A name that is safe as a file name on Mac and Windows (no forbidden characters, no reserved names)."""
     t = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text or "").strip(" .")[:limit].strip(" .")
+    while len(t.encode("utf-8")) > MAX_NAME_BYTES:      # Mac and Linux count bytes: 80 Chinese letters are 240
+        t = t[:-1].strip(" .")
     if not t:
         return "Bible"
     if t.split(".")[0].upper() in WINDOWS_RESERVED:

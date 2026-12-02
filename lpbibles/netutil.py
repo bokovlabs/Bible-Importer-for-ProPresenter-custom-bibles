@@ -27,6 +27,25 @@ class NetworkError(Exception):
         self.status = status        # the HTTP status when the server answered with an error
 
 
+_NO_NETWORK = ("NameResolution", "getaddrinfo", "Name or service not known", "nodename nor servname",
+               "Failed to establish a new connection", "Network is unreachable", "No route to host",
+               "Temporary failure in name resolution")
+
+
+def _connection_error(e: Exception) -> NetworkError:
+    """"No internet connection" only when the server could not be reached at all. A connection that was refused as
+    not secure, a proxy problem or a connection cut half way is a problem with this one server: another server
+    (or another way to get the Bible) may still work."""
+    if isinstance(e, (requests.exceptions.SSLError, requests.exceptions.ProxyError)):
+        err = NetworkError("A safe connection to the server could not be made.")
+    elif any(s in str(e) for s in _NO_NETWORK):
+        err = NetworkError("No internet connection.", offline=True)
+    else:
+        err = NetworkError("The connection to the server was lost.")
+    err.__cause__ = e
+    return err
+
+
 def check(cancel: Optional[threading.Event]) -> None:
     if cancel is not None and cancel.is_set():
         raise Cancelled()
@@ -58,8 +77,7 @@ def get(url: str, *, headers: Optional[dict] = None, timeout: float = 20, retrie
             if r.status_code in (400, 401, 403, 404):
                 break  # trying again will not help
         except requests.exceptions.ConnectionError as e:
-            last = NetworkError("No internet connection.", offline=True)
-            last.__cause__ = e
+            last = _connection_error(e)
         except requests.exceptions.RequestException as e:
             last = NetworkError("The server did not answer in time.")
             last.__cause__ = e
@@ -93,9 +111,7 @@ def download(url: str, *, headers: Optional[dict] = None, timeout: float = 20,
                     progress(done, max(total, done))    # the stated size is of the packed data: never "350%"
             return b"".join(chunks)
     except requests.exceptions.ConnectionError as e:
-        err = NetworkError("No internet connection.", offline=True)
-        err.__cause__ = e
-        raise err
+        raise _connection_error(e)
     except requests.exceptions.RequestException as e:
         err = NetworkError("The download was interrupted.")
         err.__cause__ = e

@@ -67,7 +67,7 @@ def is_propresenter_running() -> Optional[bool]:
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # stdin is given too: an app without a console window has no usable one to pass on
-        r = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        r = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
                            creationflags=flags)
         if r.returncode != 0 or not r.stdout.strip():
             return None
@@ -179,6 +179,16 @@ class Installed:
     ids: list[str]
     backup: Path
     pref_hash: str = ""
+
+
+def next_backup_name(bibles_folder: Optional[Path]) -> str:
+    """The name the next copy of the list gets: BibleData.proPref.old, or .old-2… when that one is there already."""
+    n = 1
+    while True:
+        name = PREF_NAME + (".old" if n == 1 else f".old-{n}")
+        if bibles_folder is None or not (Path(bibles_folder) / name).exists():
+            return name
+        n += 1
 
 
 def _backup(pref: Path) -> Path:

@@ -37,10 +37,36 @@ def pipeline_check() -> None:
             assert back.verse_count == 66 and back.name == "Check Bible", out.name
 
 
+def bundled_path(name: str) -> str:
+    """Where a bundled file is: inside the app, or (run from the source) in Resources/ or the project folder."""
+    p = paths.resource_path(name)
+    if not os.path.exists(p) and getattr(sys, "_MEIPASS", None) is None:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    return p
+
+
+class SelfTestBackend(Backend):
+    """The self-test opens the window without the internet (a build check must not depend on other people's servers)."""
+
+    def load_free(self, cancel):
+        from lpbibles.catalog import FreeCatalog
+        return FreeCatalog([])
+
+    def bc_languages(self, cancel):
+        return [], False
+
+    def bc_versions(self, tag, english, cancel):
+        return [], False
+
+    def download(self, entry, cancel, progress):
+        from lpbibles.model import BibleError
+        raise BibleError("The self-test does not download.")
+
+
 def main() -> int:
     self_test = "--self-test" in sys.argv
     if self_test:
-        missing = [f for f in BUNDLED if not os.path.exists(paths.resource_path(f))]
+        missing = [f for f in BUNDLED if not os.path.exists(bundled_path(f))]
         if missing:
             print("self-test FAILED, missing files:", ", ".join(missing))
             return 1
@@ -54,7 +80,14 @@ def main() -> int:
     app.setWindowIcon(QIcon(paths.resource_path(os.path.join("icon", "icon.png"))))
     app.setStyleSheet(theme.stylesheet())
     try:
-        window = MainWindow(Library(paths.data_dir()), Backend(paths.cache_dir()), list_path=paths.data_dir() / "list.json")
+        if self_test:
+            # its own empty folder: the self-test never reads or changes the saved Bibles and list of the person
+            import tempfile
+            from pathlib import Path
+            scratch = Path(tempfile.mkdtemp(prefix="bible-importer-self-test-"))
+            window = MainWindow(Library(scratch / "data"), SelfTestBackend(scratch / "cache"), list_path=scratch / "list.json")
+        else:
+            window = MainWindow(Library(paths.data_dir()), Backend(paths.cache_dir()), list_path=paths.data_dir() / "list.json")
     except Exception as e:
         # the app has no console window: without this it would just not open, with no word why
         if self_test:
@@ -68,6 +101,9 @@ def main() -> int:
     if self_test:
         QTimer.singleShot(2500, app.quit)
         code = app.exec()
+        window.close()
+        import shutil
+        shutil.rmtree(scratch, ignore_errors=True)
         print("self-test ok" if code == 0 else "self-test FAILED")
         return code
     code = app.exec()

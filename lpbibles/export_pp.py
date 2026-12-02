@@ -160,14 +160,16 @@ def copy_without_overwriting(src: Path, folder: Path) -> Path:
 def install_mac(rvbible: Path, folder: Optional[Path] = None) -> Path:
     """Puts the .rvbible where ProPresenter on Mac looks. An existing file with the same name is kept: the new one
     gets "(2)" in its name. If the older system-wide folder is the one in use but cannot be written (it needs an
-    administrator), the per-user folder is used."""
+    administrator), this is said in plain words: no other folder is made without asking (ProPresenter may not look
+    there, and the Bible would be reported as added while it does not show)."""
     if folder is not None:
         return copy_without_overwriting(rvbible, folder)
     target = mac_bible_folder()
     try:
         return copy_without_overwriting(rvbible, target)
     except PermissionError:
-        return copy_without_overwriting(rvbible, Path.home() / MAC_RELATIVE)
+        raise BibleError(f"This Mac does not let Bible Importer put files in ProPresenter's Bibles folder ({target}). "
+                         "Use Save files… instead and add the Bible from there.")
 
 
 def windows_bible_folder(programdata: Optional[str] = None) -> Path:

@@ -45,7 +45,7 @@ def test_copy_makes_the_whole_file_and_no_leftovers(tmp_path):
     assert dest.read_bytes() == src.read_bytes() and [p.name for p in dest.parent.iterdir()] == ["KJV.rvbible"]
 
 
-def test_mac_install_falls_back_to_the_per_user_folder(tmp_path, monkeypatch):
+def test_mac_install_says_so_when_the_folder_needs_an_administrator(tmp_path, monkeypatch):
     src = tmp_path / "KJV.rvbible"
     src.write_bytes(b"abc")
     system, user = tmp_path / "system", tmp_path / "home" / export_pp.MAC_RELATIVE
@@ -58,7 +58,10 @@ def test_mac_install_falls_back_to_the_per_user_folder(tmp_path, monkeypatch):
             raise PermissionError("needs an administrator")
         return real(s, folder)
     monkeypatch.setattr(export_pp, "copy_without_overwriting", fake)
-    assert export_pp.install_mac(src) == user / "KJV.rvbible"
+    # (it used to make the per-user folder without asking; ProPresenter may not look there)
+    with pytest.raises(BibleError, match="Save files"):
+        export_pp.install_mac(src)
+    assert not user.exists()
 
 
 # ---- 2. a damaged index must not let a new Bible replace a saved one ----------------------------------

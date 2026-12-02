@@ -37,6 +37,29 @@ def _parser():
     return etree.XMLParser(recover=True, huge_tree=True, resolve_entities=False, no_network=True, load_dtd=False)
 
 
+_NAMED = re.compile(rb"&([A-Za-z][A-Za-z0-9]{1,31});")
+_XML_OWN = {b"amp", b"lt", b"gt", b"quot", b"apos"}
+
+
+def _name_to_number(m: "re.Match") -> bytes:
+    name = m.group(1)
+    if name in _XML_OWN:
+        return m.group(0)
+    chars = html.entities.html5.get(name.decode("ascii") + ";")
+    # a name nobody knows becomes a space, so two words are never glued together
+    return "".join(f"&#{ord(c)};" for c in chars).encode("ascii") if chars else b" "
+
+
+def _xml(data: bytes):
+    """Reads an XML file we did not make.
+
+    Names like &nbsp; and &mdash; that the file does not define are written as their characters first: left in,
+    the reader would also drop every & < > that comes after the first of them in the whole file."""
+    if b"&" in data and b"<!ENTITY" not in data[:65536] and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        data = _NAMED.sub(_name_to_number, data)
+    return etree.fromstring(data, _parser())
+
+
 def _ignored(name: str) -> bool:
     """Junk a Mac adds to zip files (__MACOSX folders and ._ files)."""
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -128,7 +151,7 @@ def _walk_milestones(root, on_start, on_end, on_text, skip_el=None) -> None:
 # ---- Zefania -----------------------------------------------------------------------------------------
 
 def parse_zefania(data: bytes) -> ParsedBible:
-    root = etree.fromstring(data, _parser())
+    root = _xml(data)
     pb = ParsedBible(name=root.get("biblename") or "")
     for info in root.iter():
         n = _local(info.tag)
@@ -163,7 +186,7 @@ def parse_zefania(data: bytes) -> ParsedBible:
 # ---- OSIS --------------------------------------------------------------------------------------------
 
 def parse_osis(data: bytes) -> ParsedBible:
-    root = etree.fromstring(data, _parser())
+    root = _xml(data)
     pb = ParsedBible()
     for el in root.iter():
         n = _local(el.tag)
@@ -230,7 +253,7 @@ def parse_osis(data: bytes) -> ParsedBible:
 def parse_usx(data: bytes, pb: Optional[ParsedBible] = None) -> ParsedBible:
     """One USX book (2.x with <verse number>, 3.x with <verse sid> and <verse eid>)."""
     pb = pb or ParsedBible()
-    root = etree.fromstring(data, _parser())
+    root = _xml(data)
     st = {"book": 0, "chapter": 0, "verse": 0, "buf": [], "open": False}
 
     def flush() -> None:
@@ -272,7 +295,7 @@ def parse_usx(data: bytes, pb: Optional[ParsedBible] = None) -> ParsedBible:
 
 def parse_usfx(data: bytes) -> ParsedBible:
     pb = ParsedBible()
-    root = etree.fromstring(data, _parser())
+    root = _xml(data)
     st = {"book": 0, "chapter": 0, "verse": 0, "buf": []}
 
     def flush() -> None:
