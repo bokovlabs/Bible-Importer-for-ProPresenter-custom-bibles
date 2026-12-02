@@ -16,7 +16,7 @@ MIN_BOOKS = 20
 
 
 def fetch_catalog(cancel: Optional[threading.Event] = None) -> list[Entry]:
-    r = netutil.get(LIST_URL, cancel=cancel, timeout=60)
+    r = netutil.get(LIST_URL, cancel=cancel, timeout=30)
     return parse_catalog(r.content.decode("utf-8-sig", errors="replace"))
 
 
@@ -43,7 +43,7 @@ def parse_catalog(text: str) -> list[Entry]:
         title = (row.get("title") or row.get("shortTitle") or tid).strip()
         short = (row.get("shortTitle") or "").strip()
         # eBible has no short code like "WEB": use the id without the language prefix in capitals.
-        abbr = (tid[3:] if len(tid) > 3 else tid).upper() or tid.upper()
+        abbr = (tid[3:].lstrip("-_") if len(tid) > 3 else tid).upper() or tid.upper()     # "eng-web" is WEB, not -WEB
         english = (row.get("languageNameInEnglish") or row.get("languageName") or "Other").strip()
         out.append(Entry(
             key=f"ebible:{tid}", source="ebible", name=title, short=abbr, language=english,
@@ -60,7 +60,7 @@ def download(entry: Entry, cancel: Optional[threading.Event] = None, progress=No
     url = ZIP_URL.format(id=entry.ref["id"])
     if progress:
         progress(0, 1)
-    raw = netutil.download(url, cancel=cancel, progress=progress, timeout=60)
+    raw = netutil.download(url, cancel=cancel, progress=progress, timeout=30)
     pb = ParsedBible(name=entry.name, short=entry.short, language=entry.language, lang_code=entry.lang_code,
                      direction="rtl" if entry.ref.get("direction") == "rtl" else "ltr",
                      copyright=entry.ref.get("copyright", ""))

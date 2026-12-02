@@ -39,10 +39,11 @@ def _code(text: str) -> str:
 
 
 class HelperDialog(QDialog):
-    """bibles: the Bibles to put in ProPresenter. ready_dir: where the ready folders are made (must not exist yet)."""
+    """bibles: the Bibles to put in ProPresenter. ready_dir: where the ready folders are made (must not exist yet).
+    record: a file of the app where "Do it for me" notes what it put in, so Undo is still offered next time."""
 
     def __init__(self, parent, bibles: list[ParsedBible], ready_dir: Path, bibles_folder: Optional[Path],
-                 running: Callable[[], Optional[bool]] = wh.is_propresenter_running):
+                 running: Callable[[], Optional[bool]] = wh.is_propresenter_running, record: Optional[Path] = None):
         super().__init__(parent)
         self.setWindowTitle("Get ready for ProPresenter (Windows)")
         self.setModal(True)
@@ -51,6 +52,7 @@ class HelperDialog(QDialog):
         self.ready_dir = Path(ready_dir)
         self.bibles_folder = Path(bibles_folder) if bibles_folder else None
         self.running = running
+        self.record = Path(record) if record else None
         self.prepared: Optional[wh.Prepared] = None
         self.installed: Optional[wh.Installed] = None
         self.problem = ""
@@ -172,6 +174,7 @@ class HelperDialog(QDialog):
                        f"ProPresenter's <b style='color:{theme.TEXT}'>own free Bibles</b>. Pick free Bibles you never use: the one you pick "
                        f"can no longer be used in ProPresenter. {html.escape(extra)}", "hint", rich=True)
         self.body.addWidget(intro)
+        self._earlier_boxes()
 
         table = QFrame()
         table.setObjectName("items")
@@ -179,6 +182,8 @@ class HelperDialog(QDialog):
         g.setContentsMargins(0, 0, 0, 0)
         g.setSpacing(0)
         self.combos = []
+        already = wh.names_in_list(self.bibles_folder)
+        used = 0
         for i, pb in enumerate(self.bibles):
             row = QFrame()
             row.setObjectName("irow")
@@ -201,7 +206,14 @@ class HelperDialog(QDialog):
             for f in self.free:
                 combo.addItem(f'{f.get("language", "")} · {f.get("name", "")} ({f.get("displayAbbreviation", "")})',
                               f["internalAbbreviation"])
-            combo.setCurrentIndex(min(i, max(0, combo.count() - 1)))
+            # the last choice leaves this Bible out. It is the choice for a Bible that is in ProPresenter already
+            # (putting it in again would make a second one and use up another free Bible), and when the free ones ran out
+            combo.addItem("Leave this one out", None)
+            if wh.clean_entry_name(pb.name or pb.short) in already or used >= len(self.free):
+                combo.setCurrentIndex(combo.count() - 1)
+            else:
+                combo.setCurrentIndex(used)
+                used += 1
             combo.setMaximumWidth(460)
             combo.setMinimumWidth(330)
             combo.currentIndexChanged.connect(lambda _i: self._check_choices())
@@ -228,17 +240,87 @@ class HelperDialog(QDialog):
         self._check_choices()
 
     def chosen_codes(self) -> list[str]:
-        return [c.currentData() for c in self.combos]
+        """The free Bible picked for each Bible that is not left out."""
+        return [c.currentData() for c in self.combos if c.currentData() is not None]
+
+    def chosen_bibles(self) -> list[ParsedBible]:
+        return [pb for pb, c in zip(self.bibles, self.combos) if c.currentData() is not None]
 
     def _check_choices(self) -> None:
         codes = self.chosen_codes()
-        dup = len(set(codes)) != len(codes) or not codes or any(c is None for c in codes)
-        self.choice_error.setText("Pick a different free Bible for each one of your Bibles." if dup else "")
-        self.make_btn.setEnabled(not dup)
+        if not codes:
+            problem = "Every Bible is left out. Pick a free Bible for the ones you want in ProPresenter."
+        elif len(set(codes)) != len(codes):
+            problem = "Pick a different free Bible for each one of your Bibles."
+        else:
+            problem = ""
+        self.choice_error.setText(problem)
+        self.make_btn.setEnabled(not problem)
+
+    # ---- what "Do it for me" put in ProPresenter earlier (it can still be undone) ---------------------------
+
+    def _earlier_boxes(self) -> None:
+        for inst, names in wh.remembered(self.record, self.bibles_folder):
+            box = QFrame()
+            box.setObjectName("autobox")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(14, 10, 14, 10)
+            bl.setSpacing(6)
+            n = len(inst.ids)
+            bl.addWidget(_label(f"Put in ProPresenter earlier by Bible Importer: {' and '.join(names)}", "autotitle"))
+            bl.addWidget(_label(f"{'It is' if n == 1 else 'They are'} left out below, so {'it is' if n == 1 else 'they are'} not put in a "
+                                "second time. Undo takes only these out of ProPresenter again.", "hint"))
+            row = QHBoxLayout()
+            msg = _label("", "helpererror")
+            msg.setVisible(False)
+            btn = self._button("Undo this…", lambda i=inst, m=msg: self._undo_earlier(i, m))
+            row.addWidget(btn)
+            row.addStretch(1)
+            bl.addLayout(row)
+            bl.addWidget(msg)
+            self.body.addWidget(box)
+
+    def _undo_earlier(self, inst: wh.Installed, msg: QLabel) -> None:
+        left = self._run_undo(inst, msg)
+        if left is None:
+            return
+        try:
+            self.free = wh.free_bibles(self.bibles_folder)
+        except (BibleError, OSError, ValueError):
+            pass
+        self._choose_page()
+        if left:
+            self.choice_error.setText(self._left_text(left))
+
+    @staticmethod
+    def _left_text(left: list) -> str:
+        return ("Taken out of ProPresenter's list. " + ("This folder" if len(left) == 1 else "These folders") +
+                " could not be deleted (ProPresenter ignores " + ("it" if len(left) == 1 else "them") +
+                "; delete by hand if you like): " + ", ".join(f.name for f in left))
+
+    def _run_undo(self, inst: wh.Installed, msg: QLabel) -> Optional[list]:
+        """Asks, then takes the Bibles out. Returns the folders that could not be deleted, or None when nothing was undone."""
+        if not self._confirm_undo():
+            return None
+        try:
+            try:
+                left = wh.undo(inst, running=self.running)
+            except wh.CannotTell:
+                if not self._confirm_closed():
+                    return None
+                left = wh.undo(inst, running=self.running, assume_closed=True)
+        except BibleError as e:
+            self._say(msg, str(e))
+            return None
+        except Exception:
+            self._say(msg, "Something went wrong. Nothing more was changed.")
+            return None
+        wh.forget(self.record, inst.ids)
+        return left
 
     def make_ready(self) -> None:
         try:
-            self.prepared = wh.prepare(self.bibles, self.chosen_codes(), self.ready_dir, self.bibles_folder)
+            self.prepared = wh.prepare(self.chosen_bibles(), self.chosen_codes(), self.ready_dir, self.bibles_folder)
         except BibleError as e:
             self.choice_error.setText(str(e))
             return
@@ -331,8 +413,8 @@ class HelperDialog(QDialog):
             al.setSpacing(6)
             al.addWidget(_label("Or let Bible Importer do steps 2 and 3 for me", "autotitle"))
             al.addWidget(_label("It checks that ProPresenter is closed, keeps your old list as BibleData.proPref.old, copies the Bible "
-                                "folders in and puts the new list in place. You can undo it. It only happens if you click the button "
-                                "and say yes.", "hint"))
+                                "folders in and puts the new list in place. You can undo it, also later: open this window again. "
+                                "It only happens if you click the button and say yes.", "hint"))
             row = QHBoxLayout()
             self.auto_btn = self._button("Do it for me…", self.do_it)
             row.addWidget(self.auto_btn)
@@ -419,6 +501,7 @@ class HelperDialog(QDialog):
         except Exception:                       # never a button that silently does nothing
             self._say(self.auto_msg, "Something went wrong, so nothing was changed. Use the steps above instead.")
             return
+        wh.remember(self.record, self.installed, self.prepared.names)
         self._installed_page()
 
     def _confirm_closed(self) -> bool:
@@ -472,20 +555,10 @@ class HelperDialog(QDialog):
         return box.clickedButton() is yes
 
     def undo_it(self) -> None:
-        if self.installed is None or not self._confirm_undo():
+        if self.installed is None:
             return
-        try:
-            try:
-                wh.undo(self.installed, running=self.running)
-            except wh.CannotTell:
-                if not self._confirm_closed():
-                    return
-                wh.undo(self.installed, running=self.running, assume_closed=True)
-        except BibleError as e:
-            self._say(self.undo_msg, str(e))
-            return
-        except Exception:
-            self._say(self.undo_msg, "Something went wrong. Nothing more was changed.")
+        left = self._run_undo(self.installed, self.undo_msg)
+        if left is None:
             return
         self.installed = None
         self.done_box.hide()
@@ -495,5 +568,5 @@ class HelperDialog(QDialog):
             self.auto_box.show()
             self.auto_btn.setEnabled(False)
             self._say(self.auto_msg, "Undone: the Bibles were taken out of ProPresenter. To put them back, close this window "
-                                     "and click Get ready for ProPresenter again.")
+                                     "and click Get ready for ProPresenter again." + (" " + self._left_text(left) if left else ""))
             self.auto_msg.setStyleSheet(f"color: {theme.TEXT2};")

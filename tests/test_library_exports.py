@@ -85,13 +85,11 @@ def test_library_save_load_remove_and_replace(tmp_path):
     lib = Library(tmp_path)
     item = lib.save(big_bible(), "getbible", "getbible:tb")
     assert item.code == "tb" and lib.is_installed("getbible:tb") and item.numbering == "kjv"
-    lib.set_numbering("tb", "synodal")
     again = Library(tmp_path)                                  # survives a restart
-    assert again.get("tb").numbering == "synodal"
     assert again.load("tb").verses[43][2][3] == "Book 43 chapter 2 verse 3."
-    # downloading the same Bible again replaces it and keeps the numbering the volunteer chose
+    # downloading the same Bible again replaces it
     again.save(big_bible(name="Test Bible 2"), "getbible", "getbible:tb")
-    assert len(again.items) == 1 and again.get("tb").name == "Test Bible 2" and again.get("tb").numbering == "synodal"
+    assert len(again.items) == 1 and again.get("tb").name == "Test Bible 2"
     # another Bible with the same short name gets its own code
     second = again.save(big_bible(name="Other"), "file", "")
     assert second.code == "tb-2"

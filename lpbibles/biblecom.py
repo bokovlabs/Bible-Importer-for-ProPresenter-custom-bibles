@@ -211,9 +211,12 @@ def download(entry: Entry, cancel: Optional[threading.Event] = None,
     done = 0
     pages: dict[str, dict[int, str]] = {}      # book code > chapter number > chapter page (HTML)
 
-    def chapter_done() -> None:
+    def chapter_done(key=None) -> None:
+        """Counts a chapter of the usual 66 books (the total has only those), and never past the total."""
         nonlocal done
-        done += 1
+        if not key or not book_number(key[0]):
+            return
+        done = min(done + 1, total)
         if progress:
             progress(done, total, rate.eta(done, total))
 
@@ -260,7 +263,7 @@ def _read_offline_zip(raw: bytes, pages: dict, chapter_done, cancel) -> None:
         key = chapter_key(f"{p.parent.name}.{p.name.split('.')[0]}")
         if key:
             pages.setdefault(key[0], {})[key[1]] = page
-        chapter_done()
+        chapter_done(key)
 
 
 def _read_pages(meta: dict, entry: Entry, pb: ParsedBible, pages: dict, chapter_done, cancel, pause: float) -> None:
@@ -275,7 +278,19 @@ def _read_pages(meta: dict, entry: Entry, pb: ParsedBible, pages: dict, chapter_
         seen.add(usfm)
         netutil.check(cancel)
         url = CHAPTER_URL.format(api_id=api_id, bible_id=entry.ref["id"], usfm=usfm, abbr=abbr)
-        data = _json(_get(url, cancel=cancel, retries=5, backoff=3.0))
+        try:
+            data = _json(_get(url, cancel=cancel, retries=5, backoff=3.0))
+        except netutil.NetworkError as e:
+            if e.status != 404:
+                raise
+            # Bible.com put a new version of its site online during the download: the address of the chapters
+            # changed. Ask for the new one and go on from this chapter, instead of losing everything so far.
+            fresh = _api_id(cancel)
+            if fresh == api_id:
+                raise
+            api_id = fresh
+            url = CHAPTER_URL.format(api_id=api_id, bible_id=entry.ref["id"], usfm=usfm, abbr=abbr)
+            data = _json(_get(url, cancel=cancel, retries=5, backoff=3.0))
         props = data.get("pageProps") or {}
         info = props.get("chapterInfo")
         if "__N_REDIRECT" in props or info is None:
@@ -287,8 +302,11 @@ def _read_pages(meta: dict, entry: Entry, pb: ParsedBible, pages: dict, chapter_
         key = chapter_key(str((props.get("params") or {}).get("usfm") or usfm))
         if key:
             pages.setdefault(key[0], {})[key[1]] = html.unescape(str(info.get("content") or ""))
-        chapter_done()
+        chapter_done(key)
         nxt = info.get("next")
-        usfm = nxt["usfm"][0] if nxt else None
+        try:
+            usfm = str(nxt["usfm"][0]) if nxt else None
+        except (KeyError, IndexError, TypeError):       # an answer in another form: the end, checked for missing chapters
+            usfm = None
         if usfm:
             netutil.sleep(pause, cancel)

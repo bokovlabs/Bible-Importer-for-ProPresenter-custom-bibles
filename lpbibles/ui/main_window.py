@@ -40,6 +40,7 @@ def system_language_name() -> str:
 
 
 MAX_ROWS = 150          # more rows than this make the window freeze for seconds
+BC_CHOICE_DELAY = 300   # ms a Bible.com language must stay chosen before its list is asked for
 
 
 def plain_error(e: Exception) -> str:
@@ -102,6 +103,14 @@ class MainWindow(QMainWindow):
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(250)
         self._search_timer.timeout.connect(self._rebuild_rows)
+        # Bible.com: the list of a language is asked for when the choice has settled, not for every language the
+        # selection passes over (arrow keys, typing in the search)
+        self._bc_timer = QTimer(self)
+        self._bc_timer.setSingleShot(True)
+        self._bc_timer.setInterval(BC_CHOICE_DELAY)
+        self._bc_timer.timeout.connect(self._load_bc_choice)
+        self._bc_choice: Optional[Language] = None
+        self._cancelling = False
         self.settings = settings or QSettings("Bible Importer", "Bible Importer")
         self.system_language = system_language or system_language_name()
         self.runner = Runner()
@@ -136,10 +145,8 @@ class MainWindow(QMainWindow):
         self.last_done: Optional[dict] = None
 
         self._build()
-        self._switch_tab("free")
+        self._switch_tab("free")                # (this asks for the list of free Bibles)
         self._refresh_panel()
-        self.runner.start("load-free", lambda cancel, progress: self.backend.load_free(cancel))
-        self.set_message("Loading the list…", "dim")
 
     # ---- layout --------------------------------------------------------------------------------------
 
@@ -441,6 +448,7 @@ class MainWindow(QMainWindow):
         self.browse.setVisible(key != "file")
         self.file_page.setVisible(key == "file")
         if key == "file":
+            self._search_timer.stop()           # a search typed just before: there is no list of Bibles on this tab
             return
         self.lang_search.blockSignals(True)
         self.bible_search.blockSignals(True)
@@ -479,11 +487,19 @@ class MainWindow(QMainWindow):
     def _language_chosen(self, lang: Language) -> None:
         self.selected[self.tab] = lang.english
         if self.tab == "biblecom" and lang.tag not in self.bc_entries:
-            key = f"load-bc:{lang.tag}"
-            if key not in self.runner.events:
-                self.set_message("Loading the list…", "dim")
-                self.runner.start(key, lambda cancel, progress, l=lang: self.backend.bc_versions(l.tag, l.english, cancel))
+            self._bc_choice = lang
+            self._bc_timer.start()
         self._rebuild_rows()
+
+    def _load_bc_choice(self) -> None:
+        lang = self._bc_choice
+        if lang is None or self.tab != "biblecom" or self.selected["biblecom"] != lang.english or lang.tag in self.bc_entries:
+            return
+        key = f"load-bc:{lang.tag}"
+        self.runner.cancel_matching("load-bc:", keep=key)      # the lists of languages passed over are not needed
+        if key not in self.runner.events:
+            self.set_message("Loading the list…", "dim")
+            self.runner.start(key, lambda cancel, progress, l=lang: self.backend.bc_versions(l.tag, l.english, cancel))
 
     # ---- the Bibles of the chosen language -----------------------------------------------------------
 
@@ -501,6 +517,8 @@ class MainWindow(QMainWindow):
         return [e for e in self.bc_entries.get(lang.tag, []) if not t or t in e.name.lower() or t in e.short.lower()]
 
     def _rebuild_rows(self) -> None:
+        if self.tab == "file":
+            return
         self._clear(self.list_layout)
         self.rows.clear()
         entries = self._visible_entries()
@@ -741,9 +759,9 @@ class MainWindow(QMainWindow):
         total = len(self.items)
         n = pending if pending else total
         if self.exporting:
-            self.go.setText("Cancel")
+            self.go.setText("Cancelling…" if self._cancelling else "Cancel")
             self.go.setObjectName("go2")
-            self.go.setEnabled(True)
+            self.go.setEnabled(not self._cancelling)
             self.save_btn.setEnabled(False)
         else:
             if mac_install:
@@ -753,13 +771,15 @@ class MainWindow(QMainWindow):
             self.go.setText(label)
             self.go.setObjectName("go")
             self.go.setEnabled(pending > 0)
-            self.save_btn.setEnabled(pending > 0)
+            self.save_btn.setEnabled(total > 0)         # Save files… asks for a folder: also after adding to ProPresenter
         self.go.style().unpolish(self.go)
         self.go.style().polish(self.go)
 
     def _choose_folder(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Choose a folder for the files", str(self.folder.parent if not self.folder.exists() else self.folder))
         if d:
+            if Path(d) != self.folder:
+                self._reset_done()              # another folder: everything in the list can be exported there
             self.folder = Path(d)
             self.settings.setValue("folder", d)
             self._refresh_panel()
@@ -781,7 +801,8 @@ class MainWindow(QMainWindow):
             self.set_message("Add the Bibles to the list and export them first: then they can be made ready.", "warn")
             return
         ready = export_pp.unique_path(self.folder, "Ready for ProPresenter", "")
-        HelperDialog(self, bibles, ready, windows_helper.find_bibles_folder()).exec()
+        record = self.list_path.parent / "put-in-propresenter.json" if self.list_path else None
+        HelperDialog(self, bibles, ready, windows_helper.find_bibles_folder(), record=record).exec()
 
     # ---- starting an export --------------------------------------------------------------------------
 
@@ -790,6 +811,7 @@ class MainWindow(QMainWindow):
             if time.monotonic() - self._export_started < 1.0:
                 return                          # the second click of a double click: not meant as Cancel
             self.runner.cancel("export")
+            self._cancelling = True
             self.go.setEnabled(False)
             self.go.setText("Cancelling…")
             return
@@ -835,6 +857,7 @@ class MainWindow(QMainWindow):
             return
         self.folder = Path(d)
         self.settings.setValue("folder", d)
+        self._reset_done()                      # the folder was just chosen for these files: every Bible in the list goes there
         self.start_export("files")
 
     def start_export(self, mode: str, folder: Optional[Path] = None) -> None:
@@ -859,6 +882,7 @@ class MainWindow(QMainWindow):
                 return
         self.last_done = None
         self.exporting = True
+        self._cancelling = False
         self.export_mode = mode
         self.export_seen = set()
         self.export_total = len(todo)
@@ -871,7 +895,8 @@ class MainWindow(QMainWindow):
         self._refresh_panel()
         jobs = [{"key": i.key, "entry": i.entry, "short": i.short, "name": i.name, "numbering": i.numbering,
                  "code": i.code} for i in todo]
-        self.runner.start("export", lambda cancel, progress: self._export_worker(cancel, jobs, mode, dest, fmt))
+        self.runner.start("export", lambda cancel, progress: self._export_worker(cancel, jobs, mode, dest, fmt),
+                          always_done=True)
 
     # ---- the export itself (runs in a background thread) -----------------------------------------------
 
@@ -881,6 +906,7 @@ class MainWindow(QMainWindow):
     def _export_worker(self, cancel, jobs: list[dict], mode: str, dest: Path, fmt: str) -> dict:
         ok: dict[str, str] = {}
         failed: dict[str, str] = {}
+        stopped = False                 # True only when Cancel really stopped it before the end
         for job in jobs:
             key, entry = job["key"], job["entry"]
             code = job["code"]
@@ -920,6 +946,7 @@ class MainWindow(QMainWindow):
                 self._emit(key, "done", note, None, code)
             except Cancelled:
                 self._emit(key, "saved" if code and self.library.get(code) else "waiting", "", None, code)
+                stopped = True
                 break
             except (NetworkError, BibleError, OSError) as e:
                 msg = BIBLECOM_FAIL if (entry is not None and entry.source == "biblecom" and isinstance(e, NetworkError)) else plain_error(e)
@@ -929,7 +956,7 @@ class MainWindow(QMainWindow):
                 msg = f"Something went wrong ({type(e).__name__}: {e})."
                 failed[key] = msg
                 self._emit(key, "failed", msg, None, code)
-        return {"ok": ok, "failed": failed, "mode": mode, "dest": str(dest), "fmt": fmt}
+        return {"ok": ok, "failed": failed, "mode": mode, "dest": str(dest), "fmt": fmt, "cancelled": stopped}
 
     def _write_one(self, pb: ParsedBible, job: dict, mode: str, dest: Path, fmt: str) -> str:
         base = safe_name(pb.short or pb.name)
@@ -989,6 +1016,7 @@ class MainWindow(QMainWindow):
             self.set_message(message, "error")
         elif key == "export":
             self.exporting = False
+            self._cancelling = False
             for i in self.items:
                 if i.status == "busy":
                     self._rest(i)
@@ -998,20 +1026,20 @@ class MainWindow(QMainWindow):
     def _job_cancelled(self, key: str) -> None:
         self.runner.finished(key)
         if key == "export":
-            self.exporting = False
-            for i in self.items:
-                if i.status == "busy":
-                    self._rest(i)
-            self.count_label.setText(plural(len(self.items)) if self.items else "")
-            self._finish_rows()
-            self._refresh_panel()
-            self.last_done = {"cancelled": True}
-            self._refresh_done_box()
+            self._export_finished({"ok": {}, "failed": {}, "cancelled": True})
 
     def _export_finished(self, result: dict) -> None:
+        """The export ended. After Cancel too: what was finished before it stopped is shown like any other result
+        (with its folder and Retry buttons), and an export that had already finished is not called cancelled."""
         self.exporting = False
+        self._cancelling = False
+        for i in self.items:
+            if i.status == "busy":
+                self._rest(i)
+        if result.get("cancelled") and not result["ok"] and not result["failed"]:
+            result = {"cancelled": True}
         self.last_done = result
-        self.count_label.setText(plural(len(self.items)))
+        self.count_label.setText(plural(len(self.items)) if self.items else "")
         self._finish_rows()
         self._refresh_panel()
 
@@ -1024,7 +1052,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_done_box(self) -> None:
         d = self.last_done
-        if not d or d.get("cancelled"):
+        if not d or "mode" not in d:
             self.done_box.setVisible(False)
             if d and d.get("cancelled"):
                 self.done_box.setVisible(True)
@@ -1061,6 +1089,8 @@ class MainWindow(QMainWindow):
                 buttons.append(("Get ready for ProPresenter…", self._open_helper))
         if failed:
             buttons.append(("Retry the failed one" if failed == 1 else "Retry the failed ones", self._retry_clicked))
+        if d.get("cancelled"):
+            text = "The export was cancelled before the end. The Bibles already finished are kept.<br>" + text
         self.done_text.setText(text)
         self._set_done_buttons(buttons)
         self.done_box.setVisible(True)
@@ -1148,5 +1178,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e: QCloseEvent) -> None:
         self._save_list()                       # also when an export was running (the list is not saved during one)
         self.runner.cancel_all()
+        # only an export or a file being read is given time to stop tidily; a list still being fetched from a slow
+        # server is not waited for (the window would freeze for seconds)
         self.runner.wait(4000)
         super().closeEvent(e)

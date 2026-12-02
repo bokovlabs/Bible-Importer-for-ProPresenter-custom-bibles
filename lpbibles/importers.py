@@ -280,7 +280,19 @@ def parse_usfx(data: bytes) -> ParsedBible:
 
 # ---- reading any file -------------------------------------------------------------------------------
 
-def _from_zip(data: bytes) -> ParsedBible:
+def _base(name: str) -> str:
+    return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _member(zf: zipfile.ZipFile, wanted: str) -> bytes:
+    """A file of the zip by its name, also when the zip has everything inside a folder."""
+    names = [n for n in zf.namelist() if not _ignored(n) and _base(n) == wanted]
+    if not names:
+        raise KeyError(wanted)
+    return zf.read(min(names, key=lambda n: n.count("/")))
+
+
+def _from_zip(data: bytes, _depth: int = 0) -> ParsedBible:
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -300,22 +312,32 @@ def _from_zip(data: bytes) -> ParsedBible:
         return pb
     if any(n.lower().endswith((".usfm", ".sfm", ".usf")) for n in names):
         return usfm.parse_zip(data)
-    for n in names:
-        if n.lower().endswith(".xml") and not n.lower().startswith(("metadata", "rvmetadata")):
-            return parse_bytes(zf.read(n), n)
+    # any other Bible file in the zip: the first one that reads as a Bible (a copyright or settings file is passed over)
+    kinds = (".xml", ".osis", ".json", ".rvbible", ".zip")
+    for n in sorted((n for n in names if n.lower().endswith(kinds)), key=lambda n: kinds.index("." + n.lower().rsplit(".", 1)[1])):
+        if _base(n).lower().startswith(("metadata", "rvmetadata")):
+            continue
+        if n.lower().endswith((".rvbible", ".zip")) and _depth >= 1:
+            continue                      # a zip in a zip in a zip is not followed
+        try:
+            pb = _from_zip(zf.read(n), _depth + 1) if n.lower().endswith((".rvbible", ".zip")) else parse_bytes(zf.read(n), n)
+        except Exception:
+            continue
+        if pb.verse_count:
+            return pb
     raise BibleError("There is no Bible text in this zip file.")
 
 
 def _read_pp_metadata(zf: zipfile.ZipFile, pb: ParsedBible) -> None:
     """Name, short name and language from a ProPresenter .rvbible."""
     try:
-        rv = etree.fromstring(zf.read("rvmetadata.xml"), _parser())
+        rv = etree.fromstring(_member(zf, "rvmetadata.xml"), _parser())
         pb.name = (rv.findtext("name") or "").strip()
         pb.short = (rv.findtext("displayAbbreviation") or rv.findtext("abbreviation") or "").strip()
     except Exception:
         pass
     try:
-        meta = etree.fromstring(zf.read("metadata.xml"), _parser())
+        meta = etree.fromstring(_member(zf, "metadata.xml"), _parser())
         pb.lang_code = (meta.findtext(".//language/iso") or "").strip()
         pb.language = (meta.findtext(".//language/name") or "").strip()
         pb.direction = "rtl" if (meta.findtext(".//language/scriptDirection") or "").lower() == "rtl" else "ltr"
@@ -340,7 +362,11 @@ def parse_bytes(data: bytes, filename: str) -> ParsedBible:
             raise BibleError("This JSON file could not be read.")
     if low.endswith((".usfm", ".sfm", ".usf")):
         pb = ParsedBible()
-        usfm.parse_book(data.decode("utf-8-sig", errors="replace"), pb)
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("latin-1")       # as for the books of a zip: an old file, not a damaged one
+        usfm.parse_book(text, pb)
         return pb
     head = data[:4096].decode("utf-8", errors="ignore").lower()
     if "<xmlbible" in head or "<biblebook" in head:
@@ -351,7 +377,28 @@ def parse_bytes(data: bytes, filename: str) -> ParsedBible:
         return parse_usfx(data)
     if "<usx" in head:
         return parse_usx(data)
+    # not found in the first lines as plain text: a UTF-16 file, or a long comment before the Bible starts
+    root = _root_name(data)
+    if root in ("xmlbible", "biblebook"):
+        return parse_zefania(data)
+    if root == "osis":
+        return parse_osis(data)
+    if root == "usfx":
+        return parse_usfx(data)
+    if root == "usx":
+        return parse_usx(data)
     raise BibleError("This file is not a Bible file Bible Importer can read.")
+
+
+def _root_name(data: bytes) -> str:
+    """The name of the outermost XML element in lower case, or "" when this is not XML."""
+    try:
+        for _event, el in etree.iterparse(io.BytesIO(data), events=("start",), resolve_entities=False, no_network=True,
+                                          huge_tree=False):
+            return _local(el.tag).lower() if isinstance(el.tag, str) else ""
+    except (etree.LxmlError, ValueError, TypeError):
+        pass
+    return ""
 
 
 def read_files(paths: Iterable[Path]) -> ParsedBible:

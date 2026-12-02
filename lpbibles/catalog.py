@@ -13,6 +13,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from uuid import uuid4
 
 from . import biblecom, ebible, getbible, netutil
 from .model import Entry
@@ -60,7 +61,7 @@ def _cached(path: Path, fetch: Callable[[], list[Entry]], now: float) -> tuple[l
             saved_time = float(doc["time"])
         except (ValueError, KeyError, TypeError, OSError):
             saved = None
-    if saved is not None and now - saved_time < MAX_AGE:
+    if saved is not None and _fresh(saved_time, now):
         return saved, False, False
     try:
         fresh = fetch()
@@ -72,17 +73,33 @@ def _cached(path: Path, fetch: Callable[[], list[Entry]], now: float) -> tuple[l
         if saved is not None:
             return saved, True, False
         return [], False, True
-    try:
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"time": now, "entries": [asdict(e) for e in fresh]}), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+    _write(path, {"time": now, "entries": [asdict(e) for e in fresh]})
     return fresh, False, False
 
 
+def _fresh(saved_time: float, now: float) -> bool:
+    """A saved list is used for a day. A time in the future (the PC's clock was set back) is not trusted."""
+    return 0 <= now - saved_time < MAX_AGE
+
+
+def _write(path: Path, doc: dict) -> None:
+    """Saves a list through a file of its own name, so a half written list or two loads at once cannot damage it."""
+    tmp = path.with_name(f".{path.name}.{uuid4().hex[:10]}.tmp")
+    try:
+        tmp.write_text(json.dumps(doc), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", s.lower())
+    """Letters and digits of any alphabet, in lower case (a Russian or Chinese name must not become empty)."""
+    return re.sub(r"[\W_]+", "", s.casefold())
 
 
 def load_free(cache: Path, cancel: Optional[threading.Event] = None, now: Optional[float] = None) -> FreeCatalog:
@@ -95,7 +112,8 @@ def load_free(cache: Path, cancel: Optional[threading.Event] = None, now: Option
     seen = {(_norm(e.language), _norm(e.name)) for e in gb}
     entries = list(gb)
     for e in eb:
-        if (_norm(e.language), _norm(e.name)) not in seen:
+        name = _norm(e.name)
+        if not name or (_norm(e.language), name) not in seen:      # a name without letters is never "the same Bible"
             entries.append(e)
     return FreeCatalog(entries, stale=gb_stale or eb_stale or gb_fail or eb_fail)
 
@@ -141,25 +159,26 @@ def load_biblecom_languages(cache: Path, cancel: Optional[threading.Event] = Non
     if path.exists():
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-            saved = (doc["languages"], float(doc["time"]))
+            saved = ([Language(**d) for d in doc["languages"]], float(doc["time"]))
+            if not saved[0]:
+                saved = None                    # an empty saved list is no list
         except (ValueError, KeyError, TypeError, OSError):
             saved = None
-    if saved and now - saved[1] < MAX_AGE:
-        return [Language(**d) for d in saved[0]], False
+    if saved and _fresh(saved[1], now):
+        return saved[0], False
     try:
         raw = biblecom.fetch_languages(cancel)
+        langs = [Language(english=r["english"], native=NATIVE.get(r["english"]) or r["native"], count=None, tag=r["tag"])
+                 for r in raw]
+        if not langs:       # a changed or maintenance page: never save "no languages" for a day
+            raise netutil.NetworkError("Bible.com did not give its list of languages. Try again later, or import a file.")
     except netutil.Cancelled:
         raise
     except Exception:
         if saved:
-            return [Language(**d) for d in saved[0]], True
+            return saved[0], True
         raise
-    langs = [Language(english=r["english"], native=NATIVE.get(r["english"]) or r["native"], count=None, tag=r["tag"])
-             for r in raw]
-    try:
-        path.write_text(json.dumps({"time": now, "languages": [asdict(l) for l in langs]}), encoding="utf-8")
-    except OSError:
-        pass
+    _write(path, {"time": now, "languages": [asdict(l) for l in langs]})
     return langs, False
 
 

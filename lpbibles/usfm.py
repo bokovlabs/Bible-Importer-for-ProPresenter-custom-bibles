@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from typing import Optional
 
 from .books import book_number
@@ -99,7 +100,10 @@ def parse_zip(data: bytes, out: Optional[ParsedBible] = None) -> ParsedBible:
     if not names:
         raise BibleError("The zip file has no USFM books in it.")
     for n in names:
-        raw = zf.read(n)
+        try:
+            raw = zf.read(n)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+            raise BibleError("The zip file is damaged, so the Bible could not be read.")
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:

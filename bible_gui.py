@@ -71,7 +71,7 @@ def main() -> int:
         print("self-test ok" if code == 0 else "self-test FAILED")
         return code
     code = app.exec()
-    if window.runner.pool.activeThreadCount() > 0:
+    if window.runner.active() > 0:
         # A download is still waiting for a slow server: leave at once instead of hanging.
         # Nothing is lost: Bibles are written to a temporary file and moved into place only when complete.
         sys.stdout and sys.stdout.flush()

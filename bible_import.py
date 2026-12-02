@@ -29,6 +29,11 @@ from prompt_toolkit.shortcuts import radiolist_dialog
 from lpbibles.biblecom_html import (decode_yves_bytes, parse_chapter, parse_verse_numbers, parse_paragraph,
                                     parse_header, cleanup_verse_contents)
 from lpbibles.biblecom_pp import toxml, construct_metadataxmls
+# Reading and writing ProPresenter's list is shared with the app too, so a list this tool cannot read is left
+# alone (it used to be replaced by a list with only the new Bible in it) and the old list is kept as a copy.
+from lpbibles.export_pp import parse_installed
+from lpbibles.model import BibleError
+from lpbibles.windows_helper import add_entries, _backup
 
 headers = {
     "Referer": "https://bible.com/",
@@ -244,16 +249,18 @@ def overwrite_free_bible(bible_folder):
 
     bibledata_json = []
     bible_metadatas = []
+    if not os.path.isfile(bible_data_propref_loc):
+        raise SystemExit("ProPresenter's Bible list (BibleData.proPref) was not found. Open ProPresenter once, then try again. Nothing was changed.")
     if os.path.isfile(bible_data_propref_loc):
-        with open(bible_data_propref_loc, "r", encoding='utf-8') as bibledata_handle:
-            try:
-                # reading and parsing of BibleData.proPref - on Windows this stores the bible locations in the folder
-                bibledata_contents = bibledata_handle.read()
-                bibledata_arr_text = re.match(r"InstalledBiblesNew=(?P<array>\[[^\]]*?]);?", bibledata_contents)
-                bibledata_json: list = json.loads(bibledata_arr_text.group("array"))
-                bible_metadatas = [parse_bible_meta(x) for x in bibledata_json]
-            except:
-                pass
+        # reading and parsing of BibleData.proPref - on Windows this stores the bible locations in the folder
+        try:
+            with open(bible_data_propref_loc, "rb") as bibledata_handle:
+                bibledata_contents = bibledata_handle.read().decode("utf-8")
+            if bibledata_contents.strip():
+                bibledata_json = [value for _literal, value in parse_installed(bibledata_contents)[2]]
+        except (OSError, ValueError, BibleError):
+            raise SystemExit("ProPresenter's Bible list (BibleData.proPref) could not be read, so nothing was changed.")
+        bible_metadatas = [parse_bible_meta(x) for x in bibledata_json if x.count('|') >= 3]
 
         # determine which abbreviations are in use to give them back
         used_abbreviations = set(x["abbreviation"] for x in bible_metadatas)
@@ -288,12 +295,16 @@ def overwrite_free_bible(bible_folder):
             rvmetadata_handle.write(toxml(xtree))
 
         # 3. Update the BibleData.proPref
+        #    Only the end of the list changes; the list as it was is kept as BibleData.proPref.old (or .old-2…),
+        #    and the new list replaces the old one in one step.
         bible_data_entry = '|'.join([folder_id, overwrite_abbr, name, "1"])
-        bibledata_json.append(bible_data_entry)
-        bibledata_contents_new = "InstalledBiblesNew=" + json.dumps(bibledata_json) + ';\n'
-
-        with open(bible_data_propref_loc, "w", encoding='utf-8') as bibledata_handle:
-            bibledata_handle.write(bibledata_contents_new)
+        bibledata_contents_new = add_entries(bibledata_contents, [bible_data_entry])
+        backup = _backup(pathlib.Path(bible_data_propref_loc))
+        print(f"The list as it was is kept as {backup.name}")
+        part = bible_data_propref_loc + ".part"
+        with open(part, "wb") as bibledata_handle:
+            bibledata_handle.write(bibledata_contents_new.encode("utf-8"))
+        os.replace(part, bible_data_propref_loc)
 
 if __name__ == '__main__':
     os.makedirs(download_folder, exist_ok=True)

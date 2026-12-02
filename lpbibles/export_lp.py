@@ -21,6 +21,15 @@ ISO3_TO_2 = {
     "nob": "no", "bul": "bg", "srp": "sr", "hrv": "hr", "hin": "hi", "vie": "vi", "ind": "id", "hye": "hy", "kat": "ka",
     "swa": "sw", "tgl": "tl", "tha": "th", "fas": "fa", "pes": "fa", "slk": "sk", "slv": "sl", "lit": "lt", "lav": "lv",
     "est": "et", "bel": "be", "mkd": "mk", "sqi": "sq", "afr": "af", "amh": "am", "ben": "bn", "tam": "ta", "tel": "te",
+    "kaz": "kk", "jav": "jv", "bos": "bs", "tat": "tt", "gle": "ga", "cym": "cy", "isl": "is", "cat": "ca", "eus": "eu",
+    "glg": "gl", "lat": "la", "msa": "ms", "zsm": "ms", "urd": "ur", "pan": "pa", "guj": "gu", "mar": "mr", "mal": "ml",
+    "kan": "kn", "nep": "ne", "sin": "si", "mya": "my", "khm": "km", "lao": "lo", "mon": "mn", "uzb": "uz", "kir": "ky",
+    "tgk": "tg", "aze": "az", "som": "so", "hau": "ha", "yor": "yo", "ibo": "ig", "zul": "zu", "xho": "xh", "mlg": "mg",
+    "hat": "ht", "nno": "nn", "bod": "bo", "tuk": "tk",
+    # the older three-letter codes many Zefania files use
+    "ger": "de", "fre": "fr", "dut": "nl", "gre": "el", "chi": "zh", "cze": "cs", "rum": "ro", "per": "fa", "arm": "hy",
+    "geo": "ka", "slo": "sk", "mac": "mk", "alb": "sq", "wel": "cy", "ice": "is", "baq": "eu", "may": "ms", "bur": "my",
+    "tib": "bo",
 }
 
 
@@ -28,7 +37,8 @@ def lang2(code: str) -> str:
     c = (code or "").lower()
     if len(c) == 2:
         return c
-    return ISO3_TO_2.get(c, c[:2])
+    # a code we do not know is left empty: its first two letters are often another language ("rum" is not "ru")
+    return ISO3_TO_2.get(c, "")
 
 
 def to_dict(pb: ParsedBible, numbering: str = "kjv") -> dict:

@@ -15,12 +15,16 @@ class Cancelled(Exception):
     """The volunteer pressed Cancel."""
 
 
+CONNECT_TIMEOUT = 10        # seconds to reach the server; the other timeout is for each wait for an answer
+
+
 class NetworkError(Exception):
     """The server did not answer, or answered with something we cannot use."""
 
-    def __init__(self, message: str, offline: bool = False):
+    def __init__(self, message: str, offline: bool = False, status: int = 0):
         super().__init__(message)
         self.offline = offline
+        self.status = status        # the HTTP status when the server answered with an error
 
 
 def check(cancel: Optional[threading.Event]) -> None:
@@ -36,7 +40,7 @@ def sleep(seconds: float, cancel: Optional[threading.Event]) -> None:
         time.sleep(min(0.2, max(0.0, end - time.monotonic())))
 
 
-def get(url: str, *, headers: Optional[dict] = None, timeout: float = 30, retries: int = 3,
+def get(url: str, *, headers: Optional[dict] = None, timeout: float = 20, retries: int = 3,
         cancel: Optional[threading.Event] = None, params: Optional[dict] = None,
         session: Optional[requests.Session] = None, backoff: float = 2.0) -> requests.Response:
     """GET with retries. Raises NetworkError (readable) or Cancelled."""
@@ -47,10 +51,10 @@ def get(url: str, *, headers: Optional[dict] = None, timeout: float = 30, retrie
     for attempt in range(max(1, retries)):
         check(cancel)
         try:
-            r = getter(url, headers=h, timeout=timeout, params=params)
+            r = getter(url, headers=h, timeout=(CONNECT_TIMEOUT, timeout), params=params)
             if r.status_code == 200:
                 return r
-            last = NetworkError(f"The server answered {r.status_code}.")
+            last = NetworkError(f"The server answered {r.status_code}.", status=r.status_code)
             if r.status_code in (400, 401, 403, 404):
                 break  # trying again will not help
         except requests.exceptions.ConnectionError as e:
@@ -65,16 +69,16 @@ def get(url: str, *, headers: Optional[dict] = None, timeout: float = 30, retrie
     raise last
 
 
-def download(url: str, *, headers: Optional[dict] = None, timeout: float = 30,
+def download(url: str, *, headers: Optional[dict] = None, timeout: float = 20,
              cancel: Optional[threading.Event] = None,
              progress: Optional[Callable[[int, int], None]] = None) -> bytes:
     """Downloads a big file in pieces, reporting (bytes so far, total or 0)."""
     h = {"User-Agent": USER_AGENT}
     h.update(headers or {})
     try:
-        with requests.get(url, headers=h, timeout=timeout, stream=True) as r:
+        with requests.get(url, headers=h, timeout=(CONNECT_TIMEOUT, timeout), stream=True) as r:
             if r.status_code != 200:
-                raise NetworkError(f"The server answered {r.status_code}.")
+                raise NetworkError(f"The server answered {r.status_code}.", status=r.status_code)
             try:
                 total = int(r.headers.get("Content-Length") or 0)
             except ValueError:
@@ -86,7 +90,7 @@ def download(url: str, *, headers: Optional[dict] = None, timeout: float = 30,
                 chunks.append(chunk)
                 done += len(chunk)
                 if progress:
-                    progress(done, total)
+                    progress(done, max(total, done))    # the stated size is of the packed data: never "350%"
             return b"".join(chunks)
     except requests.exceptions.ConnectionError as e:
         err = NetworkError("No internet connection.", offline=True)

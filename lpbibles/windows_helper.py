@@ -122,6 +122,7 @@ class Prepared:
     new_pref: Optional[Path] = None                 # the ready BibleData.proPref (ProPresenter on this PC)
     lines_file: Optional[Path] = None               # the text file with the lines (ProPresenter not on this PC)
     pref_hash: str = ""                             # the list as it was when we read it
+    tried: set = field(default_factory=set)         # folders an earlier try put in ProPresenter's folder and could not remove
 
 
 def prepare(bibles: list[ParsedBible], codes: list[str], ready_dir: Path, bibles_folder: Optional[Path]) -> Prepared:
@@ -225,7 +226,14 @@ def install(p: Prepared, running: Callable[[], Optional[bool]] = is_propresenter
         raise BibleError("ProPresenter's list has changed since the files were made. Close this window and click "
                          "Get ready for ProPresenter again.")
     targets = [folder / f.name for f in p.folders]
-    if any(t.exists() for t in targets):
+    for t in targets:
+        if t.name in p.tried and _ID.fullmatch(t.name):       # what an earlier try of ours left behind
+            shutil.rmtree(t, ignore_errors=True)
+    stuck = [t for t in targets if t.exists()]
+    if stuck:
+        if all(t.name in p.tried for t in stuck):
+            raise BibleError(f"A folder from the earlier try is still in ProPresenter's Bibles folder and could not be "
+                             f"removed: {stuck[0].name}. Delete it yourself, then try again.")
         raise BibleError("A folder with the same name is already in ProPresenter's Bibles folder.")
     backup: Optional[Path] = None
     copied: list[Path] = []           # every folder we started to make (a half copied one is removed as well)
@@ -240,6 +248,7 @@ def install(p: Prepared, running: Callable[[], Optional[bool]] = is_propresenter
     except OSError as e:
         for d in copied:
             shutil.rmtree(d, ignore_errors=True)
+        p.tried.update(d.name for d in copied if d.exists())
         try:
             if backup is not None and pref.read_bytes() == current:
                 backup.unlink()               # the list is as it was: the spare copy is not needed
@@ -249,21 +258,26 @@ def install(p: Prepared, running: Callable[[], Optional[bool]] = is_propresenter
     except Exception:
         for d in copied:
             shutil.rmtree(d, ignore_errors=True)
+        p.tried.update(d.name for d in copied if d.exists())
         raise
     finally:
         try:
             tmp.unlink()
         except OSError:
             pass
-    return Installed(bibles_folder=folder, folders=copied, ids=[f.name for f in copied], backup=backup,
-                     pref_hash=_sha(p.new_pref.read_bytes()))
+    # (nothing that can fail comes after the list was replaced: a failure here would be reported as "nothing changed")
+    return Installed(bibles_folder=folder, folders=copied, ids=[f.name for f in copied], backup=backup)
 
 
 def undo(done: Installed, running: Callable[[], Optional[bool]] = is_propresenter_running,
-         assume_closed: bool = False) -> None:
-    """Takes our Bibles out of ProPresenter again. Other Bibles added since stay (only our entries are removed)."""
+         assume_closed: bool = False) -> list[Path]:
+    """Takes our Bibles out of ProPresenter again. Other Bibles added since stay (only our entries are removed).
+    Returns the folders that could not be deleted (the list no longer names them, so ProPresenter ignores them)."""
     _must_be_closed(running, assume_closed)
     pref = done.bibles_folder / PREF_NAME
+    if not pref.is_file():
+        raise BibleError("ProPresenter's Bible list was not found, so nothing was changed.")
+    left: list[Path] = []
     try:
         text = pref.read_bytes().decode("utf-8")
         new = remove_entries(text, set(done.ids))
@@ -279,7 +293,95 @@ def undo(done: Installed, running: Callable[[], Optional[bool]] = is_propresente
         for f in done.folders:
             if _ID.fullmatch(f.name) and f.parent == done.bibles_folder:       # only a folder we made
                 shutil.rmtree(f, ignore_errors=True)
+                if f.exists():
+                    left.append(f)
     except OSError as e:
         raise _plain(e)
     except ValueError:
         raise BibleError("ProPresenter's Bible list could not be read, so nothing was changed.")
+    return left
+
+
+# ---- remembering what was put in ProPresenter, so it can be undone later too --------------------------------
+
+def names_in_list(bibles_folder: Optional[Path]) -> set[str]:
+    """The names of the Bibles ProPresenter's list has now (empty when the list is not here or cannot be read)."""
+    if bibles_folder is None:
+        return set()
+    try:
+        text = (Path(bibles_folder) / PREF_NAME).read_bytes().decode("utf-8")
+        values = [v for _lit, v in export_pp.parse_installed(text)[2]] if text.strip() else []
+    except (OSError, ValueError, BibleError):
+        return set()
+    return {v.split("|")[2] for v in values if v.count("|") >= 3}
+
+
+def _ids_in_list(bibles_folder: Path) -> Optional[set[str]]:
+    try:
+        text = (Path(bibles_folder) / PREF_NAME).read_bytes().decode("utf-8")
+        values = [v for _lit, v in export_pp.parse_installed(text)[2]] if text.strip() else []
+    except (OSError, ValueError, BibleError):
+        return None
+    return {v.split("|", 1)[0] for v in values}
+
+
+def _read_record(record: Optional[Path]) -> list[dict]:
+    if record is None:
+        return []
+    try:
+        doc = json.loads(Path(record).read_text(encoding="utf-8"))
+        runs = doc["runs"]
+        return [r for r in runs if isinstance(r, dict) and isinstance(r.get("ids"), list) and r.get("folder")]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _write_record(record: Path, runs: list[dict]) -> None:
+    try:
+        record = Path(record)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        tmp = record.with_name(f".{record.name}.{uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps({"runs": runs}, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, record)
+    except OSError:
+        pass                # the note is a convenience: the Bibles are in ProPresenter either way
+
+
+def remember(record: Optional[Path], done: Installed, names: list[str]) -> None:
+    """Notes what "Do it for me" put in ProPresenter, so Undo is still there when the window is opened again."""
+    if record is None:
+        return
+    runs = _read_record(record)
+    runs.append({"folder": str(done.bibles_folder), "ids": list(done.ids), "names": list(names),
+                 "backup": done.backup.name if done.backup else ""})
+    _write_record(Path(record), runs)
+
+
+def forget(record: Optional[Path], ids: list[str]) -> None:
+    if record is None:
+        return
+    gone = set(ids)
+    _write_record(Path(record), [r for r in _read_record(record) if not gone & set(r["ids"])])
+
+
+def remembered(record: Optional[Path], bibles_folder: Optional[Path]) -> list[tuple[Installed, list[str]]]:
+    """What this program put in this ProPresenter folder earlier and is still in its list: (what, the names)."""
+    if record is None or bibles_folder is None:
+        return []
+    folder = Path(bibles_folder)
+    listed = _ids_in_list(folder)
+    if listed is None:
+        return []
+    out = []
+    for r in _read_record(record):
+        ids = [i for i in r["ids"] if isinstance(i, str) and _ID.fullmatch(i) and i in listed]
+        if not ids or os.path.normcase(str(r["folder"])) != os.path.normcase(str(folder)):
+            continue
+        names = [str(n) for n in (r.get("names") or [])]
+        if len(names) != len(r["ids"]):
+            names = [f"Bible {i + 1}" for i in range(len(ids))]
+        else:
+            names = [n for i, n in zip(r["ids"], names) if i in ids]
+        out.append((Installed(bibles_folder=folder, folders=[folder / i for i in ids], ids=ids,
+                              backup=folder / str(r.get("backup") or (PREF_NAME + ".old"))), names))
+    return out

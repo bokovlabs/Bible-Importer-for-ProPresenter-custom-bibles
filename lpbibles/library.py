@@ -157,12 +157,15 @@ class Library:
             doc = json.loads((self.folder / f"{code}.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise BibleError("The Bible file could not be read.")
-        pb = ParsedBible(name=item.name, short=item.short, language=item.language, lang_code=item.lang_code,
-                         direction=doc.get("direction", "ltr"), copyright=item.copyright,
-                         verses=from_dense(doc.get("books", {})))
-        pb.book_names = {int(k): tuple(v) for k, v in (doc.get("book_names") or {}).items()}
-        pb.usx = {k: v.encode("utf-8") for k, v in (doc.get("usx") or {}).items()}
-        pb.source_meta = doc.get("source_meta") or {}
+        try:
+            pb = ParsedBible(name=item.name, short=item.short, language=item.language, lang_code=item.lang_code,
+                             direction=doc.get("direction", "ltr"), copyright=item.copyright,
+                             verses=from_dense(doc.get("books", {})))
+            pb.book_names = {int(k): tuple(v) for k, v in (doc.get("book_names") or {}).items()}
+            pb.usx = {k: v.encode("utf-8") for k, v in (doc.get("usx") or {}).items()}
+            pb.source_meta = doc.get("source_meta") or {}
+        except (AttributeError, TypeError, ValueError, LookupError):     # readable JSON, but not a saved Bible
+            raise BibleError("The Bible file could not be read.")
         return pb
 
     # ---- writing --------------------------------------------------------------------------------
@@ -173,6 +176,7 @@ class Library:
         pb.validate()
         for attr in ("name", "short", "language", "lang_code", "copyright"):
             setattr(pb, attr, xml_safe(getattr(pb, attr)))          # a lone surrogate cannot be written to a file
+        pb.book_names = {k: tuple(xml_safe(str(n)) for n in v) for k, v in pb.book_names.items()}
         existing = next((i for i in self.items if source_key and i.source_key == source_key), None)
         if existing:
             code = existing.code
@@ -216,13 +220,6 @@ class Library:
             except OSError:
                 pass
         return total
-
-    @_locked
-    def set_numbering(self, code: str, numbering: str) -> None:
-        item = self.get(code)
-        if item and numbering in NUMBERINGS:
-            item.numbering = numbering
-            self._save_index()
 
     @_locked
     def remove(self, code: str) -> None:
