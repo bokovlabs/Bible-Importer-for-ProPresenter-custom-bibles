@@ -161,7 +161,7 @@ def test_an_export_that_had_finished_is_not_called_cancelled(app, win, tmp_path)
 
     def write_then_cancel(*a, **k):
         where = real(*a, **k)
-        win.runner.cancel("export")                                  # Cancel lands after the last Bible was written
+        win.runner.cancel(f"export:{win._run}")                       # Cancel lands after the last Bible was written
         return where
     win._write_one = write_then_cancel
     win._go_clicked()
@@ -189,22 +189,36 @@ def test_cancel_keeps_what_was_finished_with_its_buttons(app, win, tmp_path):
     assert win.go.isEnabled() and win.go.text() == "Export 2 Bibles"
 
 
-def test_cancelling_stays_shown_until_the_export_has_stopped(app, win, tmp_path):
-    win.backend.slow.add("getbible:slow")
+def test_cancelling_stays_shown_and_the_window_does_not_wait_for_a_server(app, win, tmp_path, monkeypatch):
+    monkeypatch.setattr("lpbibles.ui.main_window.CANCEL_GRACE", 300)
+    release = threading.Event()
+
+    def stuck(entry, cancel, progress):         # a server that does not answer: Cancel is not noticed
+        progress(1, 4)
+        release.wait(20)
+        return G.bible(entry.name, entry.short)
+    win.backend.download = stuck
     add(win, "getbible:slow")
     win._go_clicked()
     assert pump(app, lambda: win._item("getbible:slow").status == "busy")
     win._export_started = 0.0
-    win.runner.events["export"].set = lambda: None                   # the download does not notice the Cancel yet
     win._go_clicked()
     assert win.go.text() == "Cancelling…" and not win.go.isEnabled()
     add(win, "getbible:kjv")                                         # the list changes meanwhile: the panel is drawn again
-    win._refresh_panel()
     assert win.go.text() == "Cancelling…" and not win.go.isEnabled()
-    del win.runner.events["export"].set
-    win.runner.cancel("export")
-    assert pump(app, lambda: not win.exporting)
+    assert pump(app, lambda: not win.exporting, timeout=3)           # the window goes on without the download
+    assert "cancelled" in win.done_head.text().lower() and win._item("getbible:slow").status == "waiting"
     assert win.go.text() == "Export 2 Bibles" and win.go.isEnabled()
+    # the next export works while the old download is still stuck, and what the old one sends later changes nothing
+    win.remove_from_list("getbible:slow")
+    win.backend.download = lambda entry, cancel, progress: G.bible(entry.name, entry.short)
+    win._go_clicked()
+    assert finished(app, win) and (tmp_path / "out" / "KJV.rvbible").exists()
+    head = win.done_head.text()
+    release.set()
+    assert pump(app, lambda: win.runner.active() == 0)
+    pump(app, timeout=0.2)
+    assert win.done_head.text() == head and not win.exporting and [i.status for i in win.items] == ["done"]
 
 
 # ---- Get ready for ProPresenter ----------------------------------------------------------------------------

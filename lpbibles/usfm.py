@@ -18,13 +18,14 @@ from .model import BibleError, ParsedBible
 # Notes and the like: removed together with their content.
 # A note that is never closed ends at the next verse or chapter, so it cannot swallow the verses after it.
 _NOTE_SPANS = re.compile(
-    r"\\(f|fe|ef|x|ex|fig|va|vp|ca|cp|zw|esb)\b(?:(?!\\(?:v|c|id)\s).)*?(?:\\\1\*|(?=\\(?:v|c|id)\s)|\Z)", re.S)
+    r"\\(f|fe|ef|x|ex|fig|va|vp|ca|cp|zw|esb|rq)\b(?:(?!\\(?:v|c|id)\s).)*?(?:\\\1\*|(?=\\(?:v|c|id)\s)|\Z)", re.S)
 # Markers that carry attributes after a "|" (\w word|strong="G1"\w*): keep the word, drop the attributes.
 _ATTRS = re.compile(r"\|[^\\|]*(?=\\[+a-z0-9]+\*)", re.I)
 # Closing character markers, and opening ones (one following space goes with them).
 # Milestones: \\ts\\*, \\zaln-s |x-strong="H1"\\*, \\zaln-e\\* … (they carry no text: removed, so the text after them is kept)
 _MILESTONE = re.compile(r"\\[A-Za-z][A-Za-z0-9\-]*(?:\s+[^\\]*)?\\\*")
 _CLOSE = re.compile(r"\\[+a-z0-9]+\*", re.I)
+_CLOSER_NAME = re.compile(r"\\\+?([a-z][a-z0-9]*)\*", re.I)
 _CHAR_OPEN = re.compile(
     r"\\\+?(w|wg|wh|wa|nd|add|wj|bk|qt|sc|tl|em|bd|it|bdit|no|sig|k|dc|ord|pn|png|addpn|lit|sup|ior|iqt|qs|"
     r"qac|jmp|ndx|pro|rb|rq|sls|fv|fk|fq|fqa|fl|fm|ft|fr|fp|xo|xk|xq|xt|xta|xop|xot|xnt|xdc|ca)(?=[\s\\])[ ]?")
@@ -32,9 +33,11 @@ _CHAR_OPEN = re.compile(
 _MARKER = re.compile(r"\\([a-z]+[0-9]?)(?=[\s\\]|$)", re.I)
 # Paragraph and poetry markers: their text belongs to the current verse.
 _BODY = {"p", "m", "mi", "nb", "pi", "pi1", "pi2", "pi3", "pc", "pr", "pmo", "pm", "pmc", "pmr", "cls",
-         "q", "q1", "q2", "q3", "q4", "qr", "qc", "qa", "qm", "qm1", "qm2", "qm3", "b", "li", "li1", "li2",
-         "li3", "li4", "lh", "lf", "lim", "lim1", "lim2", "tr", "tc1", "tc2", "tc3", "th1", "th2", "th3", "tcr1",
-         "tcr2", "tcr3", "tcr4"}
+         "q", "q1", "q2", "q3", "q4", "qr", "qc", "qd", "qm", "qm1", "qm2", "qm3", "b", "li", "li1", "li2",
+         "li3", "li4", "lh", "lf", "lim", "lim1", "lim2", "tr", "tc1", "tc2", "tc3", "tc4", "th1", "th2", "th3", "th4",
+         "tcr1", "tcr2", "tcr3", "tcr4", "thr1", "thr2", "thr3", "thr4", "thc1", "thc2", "thc3", "thc4",
+         "tcc1", "tcc2", "tcc3", "tcc4", "po", "ph", "ph1", "ph2", "ph3"}
+# (\qa, the Hebrew letter above a part of Psalm 119, is a heading: it is not in this list, so it is left out)
 _VERSE = re.compile(r"\s*(\d+)([a-z]?)(?:\s*[-–,]\s*(\d+)([a-z]?))?\s*(.*)", re.S)
 
 
@@ -44,8 +47,16 @@ def parse_book(text: str, out: ParsedBible, default_book: int = 0) -> None:
     text = _MILESTONE.sub("", text)
     text = _NOTE_SPANS.sub("", text)
     text = _ATTRS.sub("", text)
+    # A marker that is closed somewhere (\zname …\zname*) marks words inside a verse, also when we do not know its
+    # name: only the marker goes, the words stay. (Unknown, it would count as a heading and the rest of the verse was lost.)
+    closed = {n.lower() for n in _CLOSER_NAME.findall(text)}
     text = _CLOSE.sub("", text)
     text = _CHAR_OPEN.sub("", text)
+    if closed:
+        text = re.sub(r"\\\+?(?:%s)(?=[\s\\])[ ]?" % "|".join(sorted(map(re.escape, closed), key=len, reverse=True)),
+                      "", text, flags=re.I)
+    text = text.replace("~", "\u00a0")              # USFM: a space that keeps two words on one line
+    text = re.sub(r"(?<![:/])//(?!/)", " ", text)     # USFM: a place where a line may be broken
 
     book = default_book
     chapter = 0

@@ -89,6 +89,7 @@ class LanguageDelegate(QStyledItemDelegate):
 
 class LanguageList(QListWidget):
     chosen = Signal(object)   # Language
+    clicked_again = Signal(object)   # Language: a click on a row (also the one that is chosen already)
 
     def __init__(self):
         super().__init__()
@@ -99,6 +100,7 @@ class LanguageList(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
         self.currentItemChanged.connect(self._changed)
+        self.itemClicked.connect(lambda item: self.clicked_again.emit(item.data(Qt.UserRole)))
 
     def _changed(self, cur: Optional[QListWidgetItem], _prev) -> None:
         if cur is not None:
@@ -113,7 +115,9 @@ class LanguageList(QListWidget):
             item.setSizeHint(QSize(100, LanguageDelegate.ROW))
             self.addItem(item)
         self.blockSignals(False)
-        row = next((i for i, l in enumerate(languages) if l.english == select), 0 if languages else -1)
+        # The chosen language stays chosen when a search hides it (typing "dut" must not choose Danish on the way);
+        # the first language is taken only when none was chosen yet.
+        row = next((i for i, l in enumerate(languages) if l.english == select), 0 if languages and select is None else -1)
         if row >= 0:
             self.setCurrentRow(row)   # emits `chosen`
 

@@ -5,6 +5,7 @@ Notes, cross references and headings are left out; only verse text is kept.
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import re
@@ -25,7 +26,7 @@ OSIS_IDS = ["Gen", "Exod", "Lev", "Num", "Deut", "Josh", "Judg", "Ruth", "1Sam",
             "Heb", "Jas", "1Pet", "2Pet", "1John", "2John", "3John", "Jude", "Rev"]
 OSIS_TO_NUM = {x.lower(): i + 1 for i, x in enumerate(OSIS_IDS)}
 
-SKIP = {"note", "f", "x", "fig", "ref", "remark", "rt", "title", "head", "h", "toc", "fr", "xo", "ft", "fq", "xt"}
+SKIP = {"note", "f", "x", "fig", "figure", "ref", "remark", "rt", "title", "head", "h", "toc", "fr", "xo", "ft", "fq", "xt"}
 
 MAX_FILE = 200 * 1024 * 1024        # no real Bible is this big: a bigger file is refused (a zip can hold far more than it weighs)
 
@@ -48,6 +49,12 @@ def _local(tag) -> str:
     return etree.QName(tag).localname.lower()
 
 
+def _entity_text(el) -> str:
+    """The character a name like &nbsp; or &mdash; stands for (the file does not say, so the usual HTML names are
+    used); a space when the name is not known, so two words are never glued together."""
+    return html.entities.html5.get(f"{el.name};", " ")
+
+
 def _verse_inner_text(el) -> str:
     """The text inside one element, without notes and cross references."""
     parts: list[str] = []
@@ -57,7 +64,9 @@ def _verse_inner_text(el) -> str:
             parts.append(node.text)
         for child in node:
             name = _local(child.tag)
-            if not isinstance(child.tag, str):      # a comment or a processing instruction: not text of the verse
+            if isinstance(child, etree._Entity):
+                parts.append(_entity_text(child))
+            elif not isinstance(child.tag, str):    # a comment or a processing instruction: not text of the verse
                 pass
             elif name not in SKIP:
                 if name in ("br", "lb"):
@@ -70,8 +79,9 @@ def _verse_inner_text(el) -> str:
 
 
 USX_HEADINGS = {"s", "s1", "s2", "s3", "s4", "r", "d", "ms", "ms1", "ms2", "mr", "sr", "sp", "h", "toc1", "toc2", "toc3",
-                "mt", "mt1", "mt2", "mt3", "imt", "is", "ip", "rem", "cl", "cp", "id", "ide"}
-USFX_HEADINGS = {"s", "s1", "s2", "r", "d", "ms", "mr", "sr", "sp", "h", "toc", "mt", "mt1", "mt2", "rem", "cl", "id", "ide"}
+                "mt", "mt1", "mt2", "mt3", "imt", "is", "ip", "rem", "cl", "cp", "id", "ide", "qa"}
+USFX_HEADINGS = {"s", "s1", "s2", "r", "d", "ms", "mr", "sr", "sp", "h", "toc", "mt", "mt1", "mt2", "rem", "cl", "id", "ide",
+                 "qa"}       # qa: the Hebrew letter above a part of Psalm 119, not text of the verse before it
 
 
 def _usx_heading(el, name: str) -> bool:
@@ -85,7 +95,18 @@ def _usfx_heading(el, name: str) -> bool:
 def _walk_milestones(root, on_start, on_end, on_text, skip_el=None) -> None:
     """Document-order walk that gives start/end of elements and the text between them (notes skipped)."""
     skip = 0
-    for event, el in etree.iterwalk(root, events=("start", "end")):
+    for event, el in etree.iterwalk(root, events=("start", "end", "comment", "pi")):
+        if event in ("comment", "pi"):          # not text itself, but the text after it belongs to the verse
+            if not skip and el.tail:
+                on_text(el.tail)
+            continue
+        if isinstance(el, etree._Entity):       # &nbsp; and the like, not defined in the file
+            if not skip:
+                if event == "start":
+                    on_text(_entity_text(el))
+                elif el.tail:
+                    on_text(el.tail)
+            continue
         name = _local(el.tag)
         if event == "start":
             if skip or name in SKIP or (skip_el is not None and skip_el(el, name)):
@@ -133,10 +154,8 @@ def parse_zefania(data: bytes) -> ParsedBible:
             except (TypeError, ValueError):
                 cn = ci + 1
             for vi, v in enumerate(x for x in ch if _local(x.tag) == "vers"):
-                try:
-                    vn = int(v.get("vnumber"))
-                except (TypeError, ValueError):
-                    vn = vi + 1
+                m = re.match(r"\s*(\d+)", v.get("vnumber") or "")      # "3", and "3-4" or "3a" count as verse 3
+                vn = int(m.group(1)) if m else vi + 1
                 pb.add(num, cn, vn, _verse_inner_text(v))
     return pb
 
@@ -153,13 +172,14 @@ def parse_osis(data: bytes) -> ParsedBible:
             pb.lang_code = el.get("{http://www.w3.org/XML/1998/namespace}lang") or el.get("lang") or ""
         elif n == "title" and not pb.name and el.getparent() is not None and _local(el.getparent().tag) == "work":
             pb.name = "".join(el.itertext()).strip()
-    state = {"ref": None, "container": False, "buf": []}
+    state = {"ref": None, "container": False, "buf": [], "open_ended": False}
 
     def ref_of(osis_id: str) -> Optional[tuple[int, int, int]]:
         first = (osis_id or "").split(" ")[0]
         parts = first.rsplit(":", 1)[-1].split(".")           # "KJV:Ps.1.1": the part before the colon names the work
-        if len(parts) >= 3 and parts[0].lower() in OSIS_TO_NUM and parts[1].isdigit() and parts[2].isdigit():
-            return OSIS_TO_NUM[parts[0].lower()], int(parts[1]), int(parts[2])
+        verse = re.match(r"\d+", parts[2]) if len(parts) >= 3 else None      # "2", and "2!a" (a part of verse 2)
+        if verse and parts[0].lower() in OSIS_TO_NUM and parts[1].isdigit():
+            return OSIS_TO_NUM[parts[0].lower()], int(parts[1]), int(verse.group())
         return None
 
     def flush() -> None:
@@ -170,16 +190,24 @@ def parse_osis(data: bytes) -> ParsedBible:
     def on_start(el, name) -> None:
         if name == "lb" and state["ref"]:
             state["buf"].append(" ")            # a line break inside a verse (poetry)
+        if name == "chapter" and state["open_ended"]:
+            flush()                             # a verse marked only at its start ends where the next chapter starts
+            state["ref"] = None
+            state["open_ended"] = False
         if name == "verse":
             if el.get("eID"):
                 flush()
                 state["ref"] = None
+                state["open_ended"] = False
             else:
                 r = ref_of(el.get("osisID") or el.get("sID") or "")
                 if r:
                     flush()
                     state["ref"] = r
-                    state["container"] = el.get("sID") is None
+                    # <verse osisID="…"/> with nothing in it marks only where the verse starts: its text comes after it
+                    start_only = el.get("sID") is None and not el.text and len(el) == 0
+                    state["container"] = el.get("sID") is None and not start_only
+                    state["open_ended"] = start_only
 
     def on_end(el, name) -> None:
         if name == "verse" and state["container"] and not el.get("eID"):
@@ -407,6 +435,7 @@ def read_files(paths: Iterable[Path]) -> ParsedBible:
     if not paths:
         raise BibleError("No file was chosen.")
     result: Optional[ParsedBible] = None
+    first_named_by_file = False
     for p in paths:
         try:
             if p.stat().st_size > MAX_FILE:
@@ -419,6 +448,8 @@ def read_files(paths: Iterable[Path]) -> ParsedBible:
         except (Exception, RecursionError):         # a damaged file is a plain message, never a Python error
             raise BibleError(f"{p.name} is damaged or not a Bible file Bible Importer can read.")
         pb.name, pb.short = xml_safe(pb.name), xml_safe(pb.short)
+        if result is None:
+            first_named_by_file = not pb.name
         if not pb.name:
             pb.name = p.stem
         if not pb.short:
@@ -426,10 +457,28 @@ def read_files(paths: Iterable[Path]) -> ParsedBible:
         if result is None:
             result = pb
             continue
+        clash = same = 0
         for b, chapters in pb.verses.items():       # more files of the same Bible: put the books together
             for c, vs in chapters.items():
                 for v, t in vs.items():
-                    result.add(b, c, v, t)
+                    old = result.verses.get(b, {}).get(c, {}).get(v)
+                    if old is None:
+                        result.add(b, c, v, t)
+                    elif old == t:
+                        same += 1               # the same file twice, or two files with the same book: kept once
+                    else:
+                        clash += 1
+        if clash:
+            # the same verses with other words: another translation. Putting them together would make one Bible
+            # with two texts in every verse.
+            raise BibleError(f"{p.name} looks like a different Bible than {paths[0].name}. Add Bibles one at a time "
+                             "(several files together are only for one Bible that comes as a file for each book).")
     assert result is not None
+    if len(paths) > 1 and first_named_by_file:
+        # a Bible in a file for each book: named after its folder, not after its first book ("40-MATeng-web")
+        folder = paths[0].resolve().parent.name
+        if folder:
+            result.name = xml_safe(folder)
+            result.short = re.sub(r"[^A-Za-z0-9]", "", folder).upper()[:8] or result.short
     result.validate()
     return result

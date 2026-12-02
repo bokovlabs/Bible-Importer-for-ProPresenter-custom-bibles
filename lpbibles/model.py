@@ -62,23 +62,36 @@ _TAG_NAMES = {"a", "b", "i", "u", "em", "strong", "span", "br", "p", "div", "sup
 _SEPARATING = {"br", "p", "div", "li", "tr", "td", "th", "l", "lg", "lb", "q", "h1", "h2", "h3", "h4", "h5", "h6"}
 
 
-def _markup(m: "re.Match") -> str:
-    name = m.group(2)
-    if name is None:                        # a comment or a processing instruction
-        return ""
-    low = name.lower()
-    # a real tag: a closing or self-closing tag, one with attributes or digits (<WH430>), or a known one.
-    # A plain word in angle brackets (<is>, <not>: words a translation adds) is text and stays.
-    if m.group(1) or m.group(3).strip() or any(c.isdigit() for c in name) or low in _TAG_NAMES:
-        return " " if low in _SEPARATING else ""
-    return m.group(0)
+_ATTRIBUTE = re.compile(r"[A-Za-z_:][\w:.-]*\s*=")
+_CLOSING = re.compile(r"</([A-Za-z][A-Za-z0-9:_.-]*)\s*>")
+_ALSO_WORDS = {"a", "i"}                    # tag names that are words too: "<I> am", "said <a> word"
+
+
+def _markup_in(closed: set):
+    def _markup(m: "re.Match") -> str:
+        name = m.group(2)
+        if name is None:                        # a comment or a processing instruction
+            return ""
+        low = name.lower()
+        rest = m.group(3).strip()
+        # a real tag: a closing or self-closing tag, one with attributes (name="…") or digits (<WH430>), one that is
+        # closed somewhere in this verse, or a known one.
+        # Words in angle brackets (<is>, <was upon>, <I>: words a translation adds) are text and stay.
+        if rest and not (rest.endswith("/") or _ATTRIBUTE.search(rest)):
+            return m.group(0)
+        is_tag = (m.group(1) or rest or any(c.isdigit() for c in name) or low in closed
+                  or (low in _TAG_NAMES and low not in _ALSO_WORDS))
+        if is_tag:
+            return " " if low in _SEPARATING else ""
+        return m.group(0)
+    return _markup
 
 
 def clean_text(text: str) -> str:
     """Removes leftover markup and tidies spaces in one verse."""
     t = xml_safe(text or "")
     if "<" in t:
-        t = _MARKUP.sub(_markup, t)
+        t = _MARKUP.sub(_markup_in({n.lower() for n in _CLOSING.findall(t)}), t)
     t = t.replace("¶", "")
     t = re.sub(r"\s+", " ", t)
     return t.strip()
