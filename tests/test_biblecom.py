@@ -137,16 +137,118 @@ def test_site_change_gives_a_plain_message(monkeypatch):
         biblecom.download(entry, pause=0)
 
 
-def test_offline_zip(monkeypatch):
-    meta = dict(META, offline={"url": "//example.invalid/nbv.zip"})
+def _zip_of(chapters) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("JHN/1.yves", _scramble(CHAPTER_JHN_1.encode()))
+        for n in chapters:
+            z.writestr(f"JHN/{n}.yves", _scramble(_chapter(n).encode()))
+    return buf.getvalue()
+
+
+def _chapter(n: int) -> str:
+    return CHAPTER_JHN_1.replace("JHN.1", f"JHN.{n}").replace("ch1", f"ch{n}")
+
+
+def _meta(chapters: int, **more) -> dict:
+    """The sample metadata with John listed as having this many chapters."""
+    books = [dict(META["books"][0], chapters=[{"usfm": f"JHN.{n}"} for n in range(1, chapters + 1)]), META["books"][1]]
+    return dict(META, books=books, **more)
+
+
+ENTRY = Entry(key="biblecom:1", source="biblecom", name="x", short="x", language="", ref={"id": 1, "abbr": "NBV21"})
+
+
+def test_offline_zip(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    meta = dict(META, offline={"url": "//example.invalid/nbv.zip"})
     monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: meta)
-    monkeypatch.setattr(netutil, "download", lambda url, **kw: buf.getvalue())
-    entry = Entry(key="biblecom:1", source="biblecom", name="x", short="x", language="", ref={"id": 1, "abbr": "NBV21"})
-    with pytest.raises(BibleError):         # one chapter only: refused by the size check, after reading it
-        biblecom.download(entry, pause=0)
+    monkeypatch.setattr(netutil, "download", lambda url, **kw: _zip_of([1, 2]))
+    monkeypatch.setattr(biblecom, "_get", lambda url, **kw: pytest.fail("a complete zip needs no pages"))
+    pb = biblecom.download(ENTRY, pause=0)
+    assert sorted(pb.verses[43]) == [1, 2]
+
+
+def test_offline_zip_too_few_books_is_refused(monkeypatch):
+    meta = dict(META, offline={"url": "//example.invalid/nbv.zip"})
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: meta)
+    monkeypatch.setattr(netutil, "download", lambda url, **kw: _zip_of([1, 2]))
+    with pytest.raises(BibleError):         # one book only: refused by the size check, after reading it
+        biblecom.download(ENTRY, pause=0)
+
+
+def test_short_offline_zip_falls_back_to_pages(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    calls = fake_site(monkeypatch, {"JHN.1": page(_chapter(1), "JHN.2"), "JHN.2": page(_chapter(2), None)})
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: dict(META, offline={"url": "//example.invalid/nbv.zip"}))
+    monkeypatch.setattr(netutil, "download", lambda url, **kw: _zip_of([1]))       # chapter 2 is not in the zip
+    seen = []
+    pb = biblecom.download(ENTRY, progress=lambda d, t, eta: seen.append((d, t)), pause=0)
+    assert sorted(pb.verses[43]) == [1, 2]
+    assert any("/JHN.2." in u for u in calls)
+    assert seen[-1] == (2, 2)                                                       # counted from the start again
+
+
+def test_short_offline_zip_and_short_pages_is_refused(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    fake_site(monkeypatch, {"JHN.1": page(_chapter(1), None)})
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: dict(META, offline={"url": "//example.invalid/nbv.zip"}))
+    monkeypatch.setattr(netutil, "download", lambda url, **kw: _zip_of([1]))
+    with pytest.raises(netutil.NetworkError, match="1 of 2 chapters are missing.*JHN 2"):
+        biblecom.download(ENTRY, pause=0)
+
+
+@pytest.mark.parametrize("last_next", [None, "JHN.1"])        # the chain just ends, or loops back to a seen chapter
+def test_download_that_ends_early_is_refused(monkeypatch, last_next):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    pages = {"JHN.1": page(_chapter(1), "JHN.2"), "JHN.2": page(_chapter(2), "JHN.3"), "JHN.3": page(_chapter(3), last_next)}
+    fake_site(monkeypatch, pages)
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: _meta(10))
+    with pytest.raises(netutil.NetworkError, match="7 of 10 chapters are missing.*JHN 4"):
+        biblecom.download(ENTRY, pause=0)
+
+
+def _chain(count: int, unreadable=()) -> dict:
+    return {f"JHN.{n}": page("" if n in unreadable else _chapter(n), f"JHN.{n + 1}" if n < count else None)
+            for n in range(1, count + 1)}
+
+
+def test_a_few_unreadable_chapters_are_allowed(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    fake_site(monkeypatch, _chain(10, unreadable={2, 5, 9}))
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: _meta(10))
+    pb = biblecom.download(ENTRY, pause=0)
+    assert sorted(pb.verses[43]) == [1, 3, 4, 6, 7, 8, 10]
+
+
+def test_many_unreadable_chapters_are_refused(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    fake_site(monkeypatch, _chain(10, unreadable={2, 4, 6, 8}))
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: _meta(10))
+    with pytest.raises(netutil.NetworkError, match="4 of 10 chapters from Bible.com could not be read.*JHN 2"):
+        biblecom.download(ENTRY, pause=0)
+
+
+def test_chapters_outside_the_66_books_and_intros_are_not_required(monkeypatch):
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    meta = _meta(2)
+    meta["books"][0]["chapters"].insert(0, {"usfm": "JHN.INTRO1"})
+    assert biblecom._listed_chapters(meta) == [("JHN", 1), ("JHN", 2)]              # not TOB.1, not the intro
+    fake_site(monkeypatch, {"JHN.INTRO1": page("<p>intro</p>", "JHN.1"), "JHN.1": page(_chapter(1), "JHN.2"),
+                            "JHN.2": page(_chapter(2), None)})
+    monkeypatch.setattr(biblecom, "fetch_metadata", lambda i, c=None: meta)
+    assert sorted(biblecom.download(ENTRY, pause=0).verses[43]) == [1, 2]
+
+
+def test_an_incomplete_download_is_not_saved(monkeypatch, tmp_path):
+    """Through the same call the export uses: nothing reaches the saved copies when chapters are missing."""
+    from lpbibles.backend import Backend
+    from lpbibles.library import Library
+    monkeypatch.setattr("lpbibles.model.MIN_BOOKS", 1)
+    fake_site(monkeypatch, {"JHN.1": page(_chapter(1), None)})
+    library = Library(tmp_path / "lib")
+    with pytest.raises(netutil.NetworkError):
+        library.save(Backend(tmp_path / "cache").download(ENTRY, None, None), "biblecom", ENTRY.key)
+    assert library.all() == []
 
 
 def test_language_and_version_lists(monkeypatch):

@@ -46,6 +46,7 @@ HEADERS = {
 
 #: seconds to wait between chapters when a Bible is read page by page (be kind to the server)
 CHAPTER_PAUSE = 0.4
+MAX_EMPTY_CHAPTERS = 3      # chapters that arrived but have no readable verses; more is a failed download
 
 Progress = Callable[[int, int, Optional[float]], None]  # done, total, seconds left or None
 
@@ -145,6 +146,45 @@ def _chapter_total(meta: dict) -> int:
     return total
 
 
+def _listed_chapters(meta: dict) -> list[tuple[str, int]]:
+    """Every chapter of the usual 66 books that Bible.com says this Bible has, as ('GEN', 1)."""
+    out: list[tuple[str, int]] = []
+    for b in meta.get("books") or []:
+        if not isinstance(b, dict) or not book_number(str(b.get("usfm") or "")):
+            continue
+        for ch in b.get("chapters") or []:
+            key = chapter_key(str(ch.get("usfm") or "")) if isinstance(ch, dict) else None
+            if key and book_number(key[0]) and key not in out:
+                out.append(key)
+    return out
+
+
+def _missing_pages(meta: dict, pages: dict) -> list[tuple[str, int]]:
+    """The listed chapters that were not received at all."""
+    return [(code, n) for code, n in _listed_chapters(meta) if n not in pages.get(code, {})]
+
+
+def _check_complete(pb: ParsedBible, meta: dict, pages: dict) -> None:
+    """Refuses a download that stopped early or lost chapters, so half a Bible is never saved as a whole one.
+
+    A chapter that was never received is always an error. A chapter that was received but has no verses
+    we can read (an odd page) is allowed a few times; more than that means Bible.com changed its pages.
+    """
+    listed = _listed_chapters(meta)
+    missing = _missing_pages(meta, pages)
+    if missing:
+        code, n = missing[0]
+        raise netutil.NetworkError(
+            f"Bible.com did not give the whole Bible ({len(missing)} of {len(listed)} chapters are missing, "
+            f"the first is {code} {n}). Nothing was saved. Try again later.")
+    empty = [(code, n) for code, n in listed if not pb.verses.get(book_number(code), {}).get(n)]
+    if len(empty) > max(MAX_EMPTY_CHAPTERS, len(listed) // 100):
+        code, n = empty[0]
+        raise netutil.NetworkError(
+            f"{len(empty)} of {len(listed)} chapters from Bible.com could not be read (the first is {code} {n}). "
+            "Bible.com may have changed its pages. Nothing was saved. Import a file instead.")
+
+
 class _Rate:
     """Estimates the time left from the speed so far."""
 
@@ -182,6 +222,8 @@ def download(entry: Entry, cancel: Optional[threading.Event] = None,
         try:
             raw = netutil.download("https:" + offline["url"], cancel=cancel, headers=HEADERS)
             _read_offline_zip(raw, pages, chapter_done, cancel)
+            if _missing_pages(meta, pages):        # a zip without all the chapters: get them page by page
+                raise zipfile.BadZipFile("incomplete")
         except (zipfile.BadZipFile, netutil.NetworkError) as e:
             if isinstance(e, netutil.NetworkError) and e.offline:
                 raise
@@ -193,6 +235,7 @@ def download(entry: Entry, cancel: Optional[threading.Event] = None,
         _read_pages(meta, entry, pb, pages, chapter_done, cancel, pause)
     assemble(pb, pages, meta)
     pb.validate()
+    _check_complete(pb, meta, pages)
     return pb
 
 
