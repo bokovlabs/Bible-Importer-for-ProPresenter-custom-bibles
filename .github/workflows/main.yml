@@ -3,9 +3,9 @@ name: Build the Bible Importer app
 # Runs only when you press "Run workflow" (Actions tab); it no longer starts by itself on every push.
 # (This file replaces the old one that built the command-line tool on every push; see git history.)
 # Pick what to build (it builds BOTH unless you choose one):
-#   all     the Mac disk image (.dmg) and the Windows zip
+#   all     the Mac disk image (.dmg), and the Windows installer and zip
 #   mac     only the Mac disk image (.dmg)
-#   windows only the zip with the Windows app
+#   windows only the Windows installer (BibleImporter-Setup-<version>.exe) and the zip with the app
 # Tests run first on Linux (cheap); the apps are built only if they pass.
 on:
   workflow_dispatch:
@@ -110,9 +110,46 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           BIBLE_IMPORTER_DATA: ${{ runner.temp }}\bible-importer-check
 
-      - name: Zip
+      - name: "Zip (the app without installing: unzip and run BibleImporter.exe)"
         shell: pwsh
         run: Compress-Archive -Path dist\BibleImporter -DestinationPath BibleImporter-Windows.zip
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup could not be installed" }
+          }
+          $version = (python -c "import lpbibles; print(lpbibles.__version__)").Trim()
+          & $iscc "/DAppVersion=$version" installer\BibleImporter.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer could not be made" }
+          Get-ChildItem dist-installer
+
+      - name: Check the installer installs, the app starts, and it uninstalls
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist-installer\BibleImporter-Setup-*.exe).FullName
+          $dir = "$env:RUNNER_TEMP\bi-install"
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer failed (exit code $($p.ExitCode))" }
+          $p = Start-Process -FilePath "$dir\BibleImporter.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installed app did not start (exit code $($p.ExitCode))" }
+          $p = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The uninstaller failed (exit code $($p.ExitCode))" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\BibleImporter.exe") { throw "The uninstaller left the app behind" }
+          "installed, started and uninstalled: ok"
+        env:
+          QT_QPA_PLATFORM: offscreen
+          BIBLE_IMPORTER_DATA: ${{ runner.temp }}\bible-importer-check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BibleImporter-Windows-Setup
+          path: dist-installer/*.exe
+          compression-level: 0
 
       - uses: actions/upload-artifact@v4
         with:
